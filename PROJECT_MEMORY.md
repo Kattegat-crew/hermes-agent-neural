@@ -1,5 +1,13 @@
 # Hermes Project Memory & Session Continuity
 
+## Initiative Record — Agent Channel Model Routing (2026-12-03)
+- **Status**: Phase 4 in isolated worktrees; local `feat/agent-channel-model-routing` branches in core and fleet, no push and no production/config/service/cron change.
+- **Core completed**: C03 `c88ef655da` (per-turn route context + Pre-Lector through the exact primary client; 30 focused, 122 broader with 2 pre-existing `test_plugin_llm.py::TestJsonParsing` failures reproduced on `prod-stable`); C04 `fc47cd86e4` (typed fallback outcome classification, bounded `plan_retry`, durable `(pool_id, epoch)` exclusion store, coordinator hooks; 31 focused + 260 fallback regression; `chat_completion_helpers.py` ratchet offset 3,993 → 3,965 via a sibling move); C05 `737f7df744` (content-free `hermes.route_trace` JSON event with exact 14-key allowlist, endpoint sanitization, opaque turn id, main/aux/outcome emissions; 25 privacy + 71 route/plugin regression).
+- **Fleet completed**: F01 `c6be3fc87`, F02 `44da5e2f2`, F03 `74456eac1`, F04 `f3b795d0ed`; F05 evidence/handover `ac2facca6` (zero operator-confirmed pools, zero live attachments, fail-closed).
+- **Verification mode**: network-isolated pytest from the worktrees (`unshare -n`, temp `HOME`), synthetic fixtures only; no provider traffic.
+- **Next**: F06 (Pre-Lector inheritance), C06 (core request-wire conformance), F07, F08 (profile-wide matrix + catalog-driven walk), F09 (durable `.specs`/docs closure).
+- **Open blockers/gotchas**: operator per-pool attestation missing; default fallback-source conflict and root Dec 1 Pre-Lector pin remain; `nancy` unresolved. Fleet `.specs/*` is gitignored (F09 durability). `chat_completion_helpers.py` is over the 2,000-line ratchet — move an existing function to a sibling instead of growing it. `agent/turn_recovery.py` is at 1,977/2,000.
+
 ## Initiative Record — Unified SDD Governance Across `/opt/hermes-agent` & `/opt/hermes-agent-data` (2026-11-17)
 - **Context & Scope**: Executed `.specs/sdd-governance-unification/` (Option A) to close SDD discovery blind spots for external coding agents and self-editing Hermes daemons across `/opt/hermes-agent`, `/opt/hermes-agent-data`, and `$HERMES_HOME/plugins/`.
 - **Changes Applied**:
