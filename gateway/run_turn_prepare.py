@@ -444,7 +444,7 @@ class GatewayTurnPrepareMixin:
         }
         route_context = runtime_kwargs.get("_agent_route_context")
         if route_context is not None:
-            from agent.turn_route_binding import TurnRouteContext
+            from agent.turn_route_binding import TurnRouteContext, canonical_route_protocol
             if not isinstance(route_context, TurnRouteContext):
                 from agent.route_resolution import RouteSelectionError
                 raise RouteSelectionError("invalid_turn_route_context")
