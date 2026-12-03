@@ -36,6 +36,7 @@ from agent.turn_failure_copy import (
 )
 from agent.route_verdicts import route_visit
 from agent.route_failover import record_definitive_budget_exclusion
+from agent.route_trace import trace_route_attempt
 from agent.turn_retry_state import TurnRetryState
 from agent.turn_recovery_codex import _codex_soft_failure_error, _is_codex_token_expired, _recover_stale_codex_reasoning
 from hermes_constants import display_hermes_home
@@ -1813,7 +1814,10 @@ def route_classified_error(
 
     # A definitive budget outcome on a policy-bound route excludes the exact known pool
     # durably; provider/model labels never establish pool identity (agent.route_failover).
-    record_definitive_budget_exclusion(classified)
+    # C05 records one content-free attempt event beside it (silent on the unbound path).
+    _pool_recorded = record_definitive_budget_exclusion(classified)
+    trace_route_attempt(classified, agent=agent, retry_count=retry_count,
+                        pool_recorded=_pool_recorded)
 
     _provider_overflow_recovery_pending = False
     is_rate_limited = False

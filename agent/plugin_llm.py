@@ -644,6 +644,11 @@ class PluginLlm:
             raise TurnRouteBindingError("turn_route_unavailable")
         if any(kw.get(key) for key in ("provider_override", "model_override", "profile_override")):
             raise PluginLlmTrustError("cognitive_triage route override is not permitted")
+        # C05: one content-free selection event for the aux dispatch (never streaming, never
+        # message text — agent.route_trace owns the allowlist).
+        from agent.route_trace import trace_route_selected
+
+        trace_route_selected(route, request_kind="aux", stream=False)
         return route.dispatch(
             messages=kw["messages"],
             model=route.route.model,

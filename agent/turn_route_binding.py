@@ -7,9 +7,10 @@ gateway for the synchronous conversation lifetime and is never exposed to plugin
 from __future__ import annotations
 
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator
 from contextlib import contextmanager
+from uuid import uuid4
 
 from hermes_cli.route_policy import Route
 
@@ -27,6 +28,12 @@ class TurnRouteContext:
     route: Route
     epoch: str
     dispatch: Callable[..., tuple[str, str, Any]] | None = field(default=None, repr=False, compare=False)
+    # Non-secret decision scope for content-free observability (agent.route_trace). The turn_id
+    # is a fresh opaque correlation value — never a session, message, or conversation identifier.
+    profile_id: str = ""
+    adapter_id: str = ""
+    channel_id: str = ""
+    turn_id: str = field(default_factory=lambda: uuid4().hex)
 
     def __repr__(self) -> str:
         return "TurnRouteContext(<redacted>)"
@@ -43,7 +50,7 @@ class TurnRouteContext:
         }
 
     def with_dispatch(self, dispatch: Callable[..., tuple[str, str, Any]]) -> "TurnRouteContext":
-        return TurnRouteContext(self.route, self.epoch, dispatch)
+        return replace(self, dispatch=dispatch)
 
 
 _TURN_ROUTE: ContextVar[TurnRouteContext | None] = ContextVar("hermes_turn_route", default=None)

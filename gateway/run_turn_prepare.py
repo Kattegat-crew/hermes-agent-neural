@@ -138,7 +138,10 @@ def _resolve_injected_route_policy(
     # AIAgent and binds a short-lived host callback around the conversation instead.
     from agent.turn_route_binding import TurnRouteContext
     routed_runtime = dict(routed_runtime)
-    routed_runtime["_agent_route_context"] = TurnRouteContext(effective.route, effective.epoch)
+    routed_runtime["_agent_route_context"] = TurnRouteContext(
+        effective.route, effective.epoch,
+        profile_id=profile_id, adapter_id=adapter_id, channel_id=channel_id,
+    )
     return routed_model, routed_runtime
 
 

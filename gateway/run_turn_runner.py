@@ -36,6 +36,7 @@ from utils import is_truthy_value
 def _turn_route_binding(turn_route, agent):
     """Build a scoped Pre-Lector dispatcher over the exact primary client for this turn."""
     from contextlib import nullcontext
+    from agent.route_trace import trace_route_selected
     from agent.turn_route_binding import TurnRouteBindingError, bind_turn_route, canonical_route_protocol
 
     route_context = turn_route.get("route_context") if isinstance(turn_route, dict) else None
@@ -78,6 +79,10 @@ def _turn_route_binding(turn_route, agent):
         response = client.chat.completions.create(**wire_request)
         return route.provider, route.model, response
 
+    # Content-free observability (C05): the bound main-route selection, correlated by the
+    # context's opaque turn_id — never the session id. Stream flag = the agent's effective setting.
+    trace_route_selected(route_context, request_kind="main",
+                         stream=not bool(getattr(agent, "_disable_streaming", False)))
     return bind_turn_route(route_context.with_dispatch(dispatch))
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
