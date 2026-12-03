@@ -260,6 +260,35 @@ def test_gateway_turn_entry_uses_injected_route_policy_and_keeps_legacy_when_abs
     assert selected_runtime == legacy_runtime
 
 
+def test_turn_context_session_entry_id_not_route_key_authorizes_selection(monkeypatch):
+    import gateway.run as gateway_run
+    import gateway.session_policy as session_policy
+    import gateway.session_identity as session_identity
+
+    monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config: "legacy")
+    monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {
+        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "openai",
+        "api_key": "private", "credential_pool": "pool-a",
+    })
+    monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: None)
+    monkeypatch.setattr(session_identity, "identity_of", lambda source: SimpleNamespace(runtime_profile="ragnar"))
+    source = SimpleNamespace(profile="ragnar", platform="discord", chat_id="42")
+    runner = _TurnRunner(_policy())
+    runner._sessions = {"route-key": SessionState()}
+    state = runner._peek_session_state("route-key")
+    state.turn.ctx = SimpleNamespace(session_key="route-key", session_id="db-session-17", source=source)
+    state.conversation.route_selection = create_route_selection(
+        _policy(), "selected", profile_id="ragnar", adapter_id="discord", channel_id="42",
+        conversation_session_id="db-session-17", actor="user",
+    )
+
+    model, _ = runner._resolve_session_agent_runtime(
+        source=source, session_key="route-key", conversation_session_id=None,
+    )
+
+    assert model == "selected"
+
+
 def test_gateway_turn_entry_resolves_launch_authority_once_when_policy_is_injected(monkeypatch):
     import gateway.run as gateway_run
     import gateway.session_policy as session_policy
