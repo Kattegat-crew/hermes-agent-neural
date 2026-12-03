@@ -203,17 +203,6 @@ def assemble_api_request(
     # Build the request-local cache sections LAST, after every transcript mutation;
     # the canonical tool registry stays undecorated. Marked ``content`` becomes text
     # blocks the whitespace pass skips, so the same row's bytes vary across turns.
-    from agent.tool_guardrails import apply_dynamic_turn_tiering
-
-    _tier_decision = apply_dynamic_turn_tiering(
-        agent, messages, tool_turns=getattr(agent, "api_call_count", 0)
-    )
-    if _tier_decision:
-        logger.debug(
-            "Failover model consistency pinned model=%s (failover=%s)",
-            _tier_decision["model"],
-            _tier_decision["failover"],
-        )
     tools_for_api = agent.tools
     if agent._use_prompt_caching and agent.provider != "moa":
         from agent.prompt_caching import envelope_tool_part_cache_markers_supported
