@@ -52,14 +52,29 @@ def apply_route_policy_to_runtime(model: str, runtime: dict, effective_route):
     from agent.route_resolution import RouteSelectionError
 
     route = effective_route.route
+    from agent.turn_route_binding import canonical_route_protocol
+    expected_protocol = canonical_route_protocol(route.protocol)
     identity_matches = (
         runtime.get("provider") == route.provider
         and (runtime.get("base_url") or "").strip().rstrip("/") == route.base_url
-        and runtime.get("api_mode") == route.protocol
+        and runtime.get("api_mode") == expected_protocol
     )
     if not identity_matches:
-        raise RouteSelectionError("route_binding_mismatch")
-    if route.account_pool_id is not None and runtime.get("credential_pool") != route.account_pool_id:
+        # Resolve credentials independently for the selected provider. Never copy the current
+        # runtime's API key onto a different endpoint/provider.
+        try:
+            from gateway.run import _resolve_runtime_agent_kwargs_for_provider
+            target_runtime = _resolve_runtime_agent_kwargs_for_provider(route.provider, target_model=route.model)
+        except Exception:
+            raise RouteSelectionError("route_target_credential_unavailable") from None
+        if (
+            target_runtime.get("provider") != route.provider
+            or (target_runtime.get("base_url") or "").strip().rstrip("/") != route.base_url
+            or target_runtime.get("api_mode") != expected_protocol
+        ):
+            raise RouteSelectionError("route_target_identity_unattested")
+        runtime = target_runtime
+    if runtime.get("credential_pool") != route.account_pool_id:
         raise RouteSelectionError("route_account_pool_unbound")
     return route.model, runtime
 
@@ -118,7 +133,13 @@ def _resolve_injected_route_policy(
     result = apply_route_policy_to_runtime(model, runtime_kwargs, effective)
     if effective.one_turn_selection and conversation is not None:
         conversation.route_selection = None
-    return result
+    routed_model, routed_runtime = result
+    # This contains only validated non-secret identity. The gateway removes it before constructing
+    # AIAgent and binds a short-lived host callback around the conversation instead.
+    from agent.turn_route_binding import TurnRouteContext
+    routed_runtime = dict(routed_runtime)
+    routed_runtime["_agent_route_context"] = TurnRouteContext(effective.route, effective.epoch)
+    return routed_model, routed_runtime
 
 
 def _resolve_policy_agent_runtime(runner, policy, *, fallback=True) -> tuple[str, dict]:
@@ -418,12 +439,30 @@ class GatewayTurnPrepareMixin:
                 "credential_pool", "max_tokens", "capabilities",
             )
         }
+        route_context = runtime_kwargs.get("_agent_route_context")
+        if route_context is not None:
+            from agent.turn_route_binding import TurnRouteContext
+            if not isinstance(route_context, TurnRouteContext):
+                from agent.route_resolution import RouteSelectionError
+                raise RouteSelectionError("invalid_turn_route_context")
+            route = route_context.route
+            if (
+                route.model != model
+                or route.provider != runtime.get("provider")
+                or route.base_url != (runtime.get("base_url") or "").strip().rstrip("/")
+                or canonical_route_protocol(route.protocol) != runtime.get("api_mode")
+                or runtime_kwargs.get("credential_pool") != route.account_pool_id
+            ):
+                # A later API/one-turn route selection may change the runtime. Do not let stale
+                # policy metadata steer an auxiliary request for that different route.
+                route_context = None
         runtime["args"] = list(runtime["args"] or [])
         runtime["capabilities"] = dict(runtime["capabilities"] or {})
         base_request_overrides = dict(runtime_kwargs.get("request_overrides") or {})
         route = {
             "model": model,
             "runtime": runtime,
+            "route_context": route_context,
             "signature": (
                 model, runtime["provider"], runtime["requested_provider"], runtime["base_url"],
                 runtime["api_mode"], runtime["command"], tuple(runtime["args"]),

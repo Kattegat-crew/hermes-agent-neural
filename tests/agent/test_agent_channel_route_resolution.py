@@ -166,7 +166,7 @@ def test_gateway_route_policy_seam_changes_model_only_when_credential_tuple_matc
     context = resolve_effective_route(
         _policy(), profile_id="ragnar", adapter_id="discord", channel_id="42"
     )
-    runtime = {"provider": "provider", "base_url": "https://api.example/v1", "api_mode": "openai",
+    runtime = {"provider": "provider", "base_url": "https://api.example/v1", "api_mode": "chat_completions",
                "api_key": "private", "credential_pool": "pool-a"}
 
     model, actual_runtime = apply_route_policy_to_runtime("legacy", runtime, context)
@@ -174,6 +174,64 @@ def test_gateway_route_policy_seam_changes_model_only_when_credential_tuple_matc
     assert model == "channel"
     assert actual_runtime is runtime
     assert actual_runtime["api_key"] == "private"
+
+
+def test_gateway_route_policy_resolves_a_different_provider_without_reusing_current_key(monkeypatch):
+    import gateway.run as gateway_run
+
+    context = resolve_effective_route(
+        _policy(), profile_id="ragnar", adapter_id="discord", channel_id="42"
+    )
+    target = {
+        "provider": "provider", "requested_provider": "provider",
+        "base_url": "https://api.example/v1", "api_mode": "chat_completions",
+        "api_key": "target-secret", "credential_pool": "pool-a",
+    }
+    seen = []
+
+    def resolve(provider, *, target_model=None):
+        seen.append((provider, target_model))
+        return dict(target)
+
+    monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs_for_provider", resolve)
+    model, runtime = apply_route_policy_to_runtime(
+        "legacy",
+        {"provider": "legacy-provider", "base_url": "https://legacy.example/v1",
+         "api_mode": "chat_completions", "api_key": "legacy-secret", "credential_pool": "pool-old"},
+        context,
+    )
+
+    assert seen == [("provider", "channel")]
+    assert model == "channel"
+    assert runtime["api_key"] == "target-secret"
+    assert runtime["credential_pool"] == "pool-a"
+
+
+def test_gateway_route_context_is_nonsecret_and_does_not_change_runtime_identity(monkeypatch):
+    import gateway.run as gateway_run
+    import gateway.session_policy as session_policy
+    import gateway.session_identity as session_identity
+
+    monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config: "legacy")
+    monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {
+        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "chat_completions",
+        "api_key": "synthetic-secret", "credential_pool": "pool-a",
+    })
+    monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: None)
+    monkeypatch.setattr(session_identity, "identity_of", lambda source: SimpleNamespace(runtime_profile="ragnar"))
+    source = SimpleNamespace(profile="ragnar", platform="discord", chat_id="42")
+    model, runtime = _TurnRunner(_policy())._resolve_session_agent_runtime(
+        source=source, session_key="session-a", conversation_session_id="conversation-a"
+    )
+
+    route_context = runtime.pop("_agent_route_context")
+    assert model == "channel"
+    assert runtime["api_key"] == "synthetic-secret"
+    assert route_context.metadata() == {
+        "provider": "provider", "model": "channel", "base_url": "https://api.example/v1",
+        "protocol": "openai", "epoch": "7", "account_pool_id": "pool-a",
+    }
+    assert "synthetic-secret" not in repr(route_context)
 
 
 def test_gateway_route_policy_fails_closed_instead_of_mixing_endpoint_and_credentials():
@@ -184,7 +242,7 @@ def test_gateway_route_policy_fails_closed_instead_of_mixing_endpoint_and_creden
     with pytest.raises(RouteSelectionError):
         apply_route_policy_to_runtime(
             "legacy", {"provider": "provider", "base_url": "https://other.example/v1",
-                       "api_mode": "openai", "api_key": "private"}, context,
+                       "api_mode": "chat_completions", "api_key": "private"}, context,
         )
 
 
@@ -196,7 +254,20 @@ def test_gateway_route_policy_requires_trusted_runtime_pool_binding():
     with pytest.raises(RouteSelectionError, match="route_account_pool_unbound"):
         apply_route_policy_to_runtime(
             "legacy", {"provider": "provider", "base_url": "https://api.example/v1",
-                       "api_mode": "openai", "api_key": "private"}, context,
+                       "api_mode": "chat_completions", "api_key": "private"}, context,
+        )
+
+
+def test_gateway_route_policy_does_not_guess_pool_identity_from_credential_pool_object():
+    context = resolve_effective_route(
+        _policy(), profile_id="ragnar", adapter_id="discord", channel_id="42"
+    )
+
+    with pytest.raises(RouteSelectionError, match="route_account_pool_unbound"):
+        apply_route_policy_to_runtime(
+            "legacy", {"provider": "provider", "base_url": "https://api.example/v1",
+                       "api_mode": "chat_completions", "api_key": "private",
+                       "credential_pool": object()}, context,
         )
 
 
@@ -228,7 +299,7 @@ def test_gateway_turn_entry_uses_injected_route_policy_and_keeps_legacy_when_abs
 
     monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config: "legacy")
     monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {
-        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "openai",
+        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "chat_completions",
         "api_key": "private", "credential_pool": "pool-a",
     })
     monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: None)
@@ -246,7 +317,7 @@ def test_gateway_turn_entry_uses_injected_route_policy_and_keeps_legacy_when_abs
     assert legacy_model == "legacy"
     assert legacy_runtime["base_url"] == "https://api.example/v1"
     assert routed_model == "channel"
-    assert routed_runtime == legacy_runtime
+    assert {k: v for k, v in routed_runtime.items() if k != "_agent_route_context"} == legacy_runtime
 
     selected_runner = _TurnRunner(_policy())
     selected_runner._sessions["session-a"].conversation.route_selection = create_route_selection(
@@ -257,7 +328,7 @@ def test_gateway_turn_entry_uses_injected_route_policy_and_keeps_legacy_when_abs
         source=source, session_key="session-a", conversation_session_id="session-a"
     )
     assert selected_model == "selected"
-    assert selected_runtime == legacy_runtime
+    assert {k: v for k, v in selected_runtime.items() if k != "_agent_route_context"} == legacy_runtime
 
 
 def test_turn_context_session_entry_id_not_route_key_authorizes_selection(monkeypatch):
@@ -267,7 +338,7 @@ def test_turn_context_session_entry_id_not_route_key_authorizes_selection(monkey
 
     monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config: "legacy")
     monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {
-        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "openai",
+        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "chat_completions",
         "api_key": "private", "credential_pool": "pool-a",
     })
     monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: None)
@@ -297,7 +368,7 @@ def test_gateway_turn_entry_resolves_launch_authority_once_when_policy_is_inject
     calls = []
     monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config: "legacy")
     monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {
-        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "openai",
+        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "chat_completions",
         "api_key": "private", "credential_pool": "pool-a",
     })
     monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: calls.append(source) or None)
@@ -323,7 +394,7 @@ def test_gateway_turn_entry_applies_policy_after_cached_session_route_early_retu
     runner = _TurnRunner(_policy())
     runner._sessions["session-a"].conversation.model_override = {
         "model": "cached", "provider": "provider", "base_url": "https://api.example/v1",
-        "api_mode": "openai", "api_key": "private", "credential_pool": "pool-a",
+        "api_mode": "chat_completions", "api_key": "private", "credential_pool": "pool-a",
     }
 
     model, runtime = runner._resolve_session_agent_runtime(
@@ -346,7 +417,7 @@ def test_gateway_turn_entry_applies_policy_after_managed_oauth_resolution_early_
     def resolve_oauth_runtime(override, managed_oauth):
         override.update(api_key="rotated-secret", credential_pool="pool-a")
         return {
-            "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "openai",
+            "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "chat_completions",
             "api_key": "rotated-secret", "credential_pool": "pool-a",
         }
     monkeypatch.setattr(run_turn_prepare, "_resolve_session_override_runtime", resolve_oauth_runtime)
@@ -356,7 +427,7 @@ def test_gateway_turn_entry_applies_policy_after_managed_oauth_resolution_early_
     runner = _TurnRunner(_policy())
     runner._sessions["session-a"].conversation.model_override = {
         "model": "cached", "provider": "provider", "base_url": "https://api.example/v1",
-        "api_mode": "openai", "api_key": "old-secret", "credential_pool": "pool-a",
+        "api_mode": "chat_completions", "api_key": "old-secret", "credential_pool": "pool-a",
     }
 
     model, runtime = runner._resolve_session_agent_runtime(
@@ -375,7 +446,7 @@ def test_gateway_turn_entry_requires_identity_and_explicit_conversation_id_for_s
 
     monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config: "legacy")
     monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {
-        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "openai",
+        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "chat_completions",
         "api_key": "private", "credential_pool": "pool-a",
     })
     monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: None)
@@ -408,7 +479,7 @@ def test_gateway_turn_entry_uses_only_the_active_turn_context_session_id(monkeyp
 
     monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config: "legacy")
     monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {
-        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "openai",
+        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "chat_completions",
         "api_key": "private", "credential_pool": "pool-a",
     })
     monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: None)
@@ -436,7 +507,7 @@ def test_gateway_turn_entry_uses_routing_identity_profile_not_source_profile(mon
 
     monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config: "legacy")
     monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {
-        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "openai",
+        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "chat_completions",
         "api_key": "private", "credential_pool": "pool-a",
     })
     monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: None)
@@ -457,7 +528,7 @@ def test_gateway_turn_entry_clears_old_epoch_selection_and_fails_closed_on_route
 
     monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config: "legacy")
     monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {
-        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "openai",
+        "provider": "provider", "base_url": "https://api.example/v1", "api_mode": "chat_completions",
         "api_key": "private", "credential_pool": "pool-a",
     })
     monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: None)
@@ -490,7 +561,7 @@ def test_gateway_turn_entry_clears_old_epoch_selection_and_fails_closed_on_route
         "fleet": Route("provider", "fleet", "https://other.example/v1", "openai", "pool-a"),
         "selected": Route("provider", "selected", "https://other.example/v1", "openai", "pool-a"),
     })
-    with pytest.raises(RouteSelectionError, match="route_binding_mismatch"):
+    with pytest.raises(RouteSelectionError, match="route_target_credential_unavailable"):
         _TurnRunner(policy)._resolve_session_agent_runtime(
             source=source, session_key="session-a", conversation_session_id="session-a"
         )
@@ -503,7 +574,7 @@ def test_injected_catalog_policy_refuses_to_override_local_launch_authority(monk
     monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: object())
     monkeypatch.setattr(run_turn_prepare, "_resolve_policy_agent_runtime", lambda runner, policy, fallback: (
         "local-authorized", {"provider": "local", "base_url": "https://tenant.example/v1",
-                             "api_mode": "openai", "api_key": "tenant-key"}
+                             "api_mode": "chat_completions", "api_key": "tenant-key"}
     ))
     source = SimpleNamespace(platform="local")
 
