@@ -2085,6 +2085,22 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
             final_response, result.get("messages", []))
     if final_response.strip() == "(No response generated)":
         final_response = ""
+    # A turn that ended without a model answer leaves a Hermes-authored transcript boundary
+    # (`agent.turn_failure_copy`) as its last assistant row. Delivering it posts infrastructure
+    # copy to the user's channel and marks the job ok; raise instead so the except handler
+    # records a real failure and nothing reaches the user. (prod-fuga-turno-fallido)
+    from agent.turn_failure_copy import (
+        AUTOMATION_INTERRUPTED_NOTICE,
+        FAILED_TURN_NOTICE,
+        PARTIAL_FAILED_TURN_NOTICE,
+    )
+
+    if final_response.strip() in {
+        FAILED_TURN_NOTICE,
+        PARTIAL_FAILED_TURN_NOTICE,
+        AUTOMATION_INTERRUPTED_NOTICE,
+    }:
+        raise RuntimeError("turn ended without a model answer; delivery suppressed")
     # The "⚠️ No reply" turn-completion explainer would be delivered as a cron warning; detect it
     # via the same formatter and treat as empty so cron stays silent on abnormal empty turns.
     if final_response.strip() and turn_exit_reason:
