@@ -35,6 +35,8 @@ from agent.turn_failure_copy import (
     provider_label_for, site_copy, stamp_failure,
 )
 from agent.route_verdicts import route_visit
+from agent.route_failover import record_definitive_budget_exclusion
+from agent.route_trace import trace_route_attempt
 from agent.turn_retry_state import TurnRetryState
 from agent.turn_recovery_codex import _codex_soft_failure_error, _is_codex_token_expired, _recover_stale_codex_reasoning
 from hermes_constants import display_hermes_home
@@ -1800,7 +1802,8 @@ def route_classified_error(
     effective_task_id: Any,
 ) -> ClassifiedErrorVerdict:
     """Ordered (load-bearing) recovery steps between classification and overflow handling:
-    compaction-disabled overflow → terminal error (output-cap errors exempt); Anthropic
+    route-policy pool-exclusion recording (no-op on the legacy path); compaction-disabled
+    overflow → terminal error (output-cap errors exempt); Anthropic
     long-context tier 429 → cap at 200k and compress; eager fallback for rate-limit/billing
     (immediately) and transport failures (after 1 retry) unless credential-pool rotation may
     still recover (upstream-aggregator 429s always fall back); persistent 401/403 → fallback
@@ -1808,6 +1811,13 @@ def route_classified_error(
     from agent.conversation_compression import conversation_history_after_compression
     from agent.conversation_loop import _arm_fallback_restart, _ra
     from agent.model_metadata import estimate_request_tokens_rough
+
+    # A definitive budget outcome on a policy-bound route excludes the exact known pool
+    # durably; provider/model labels never establish pool identity (agent.route_failover).
+    # C05 records one content-free attempt event beside it (silent on the unbound path).
+    _pool_recorded = record_definitive_budget_exclusion(classified)
+    trace_route_attempt(classified, agent=agent, retry_count=retry_count,
+                        pool_recorded=_pool_recorded)
 
     _provider_overflow_recovery_pending = False
     is_rate_limited = False

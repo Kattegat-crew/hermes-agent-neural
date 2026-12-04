@@ -127,3 +127,37 @@ def _is_entitlement_rejected(agent, provider: str, model: str) -> bool:
         return True
     from hermes_cli.model_normalize import normalize_model_for_provider
     return (provider, normalize_model_for_provider(model, provider)) in rejected
+
+
+_FALLBACK_REASON_LABELS = {
+    FailoverReason.auth: "authentication failed",
+    FailoverReason.auth_permanent: "authentication permanently failed",
+    FailoverReason.billing: "billing or quota exhausted",
+    FailoverReason.rate_limit: "rate limit",
+    FailoverReason.upstream_rate_limit: "upstream model rate limit",
+    FailoverReason.overloaded: "provider overloaded",
+    FailoverReason.server_error: "provider server error",
+    FailoverReason.timeout: "request timeout",
+    FailoverReason.ssl_cert_verification: "TLS certificate verification failed",
+    FailoverReason.context_overflow: "context window exceeded",
+    FailoverReason.payload_too_large: "request payload too large",
+    FailoverReason.image_too_large: "image payload too large",
+    FailoverReason.model_not_found: "model not found",
+    FailoverReason.provider_policy_blocked: "provider policy blocked the request",
+    FailoverReason.content_policy_blocked: "content policy blocked the request",
+    FailoverReason.format_error: "request format rejected",
+    FailoverReason.role_alternation: "adjacent same-role messages rejected",
+    FailoverReason.invalid_encrypted_content: "encrypted reasoning state rejected",
+    FailoverReason.multimodal_tool_content_unsupported: "multimodal tool content unsupported",
+    FailoverReason.thinking_signature: "thinking signature rejected",
+    FailoverReason.long_context_tier: "long-context tier unavailable",
+    FailoverReason.oauth_long_context_beta_forbidden: "OAuth long-context beta unavailable",
+    FailoverReason.llama_cpp_grammar_pattern: "grammar pattern rejected",
+    FailoverReason.unknown: "provider failure",
+}
+
+
+def _fallback_reason_text(reason: FailoverReason | None) -> str:
+    """Return a concise operator-facing explanation for a fallback switch."""
+    label = _FALLBACK_REASON_LABELS.get(reason)
+    return label or str(getattr(reason, "value", None) or reason or "provider failure").replace("_", " ")

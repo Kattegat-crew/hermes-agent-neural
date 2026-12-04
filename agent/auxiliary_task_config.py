@@ -18,6 +18,12 @@ logger = logging.getLogger(__name__)
 # only), set by its ``policy_scope`` so its side tasks never read the profile. None (the default) reads
 # config.yaml.
 _SESSION_AUXILIARY: ContextVar = ContextVar("session_auxiliary", default=None)
+_PRE_LECTOR_ROUTE_FILE = "pre-lector-route.yaml"
+_PRE_LECTOR_ROUTE_TASK = "cognitive_triage"
+
+
+class AuxiliaryTaskRouteConfigError(ValueError):
+    """A present fleet auxiliary-route policy is malformed or unsafe to apply."""
 
 
 @contextlib.contextmanager
@@ -79,13 +85,71 @@ def _task_config(task: str, _seen: frozenset) -> dict[str, Any]:
                         logger.warning("Auxiliary task %r has a circular inherit_from chain — "
                                        "ignoring inheritance", task)
                     if not _inherit or task in _seen:
-                        return {**_defaults, **task_config}
+                        return _apply_fleet_pre_lector_route(
+                            task, {**_defaults, **task_config})
                     base = _get_auxiliary_task_config(_inherit, _seen | {task})
-                    return _layer_over_inherited({**base, **_defaults}, task_config)
+                    return _apply_fleet_pre_lector_route(
+                        task, _layer_over_inherited({**base, **_defaults}, task_config))
                 break
     except Exception:  # health: allow BLE001 -- plugin discovery must never break aux config reads
         logger.debug("plugin auxiliary task lookup failed for %r", task, exc_info=True)
-    return task_config
+    return _apply_fleet_pre_lector_route(task, task_config)
+
+
+def _apply_fleet_pre_lector_route(task: str, task_config: dict[str, Any]) -> dict[str, Any]:
+    if task != _PRE_LECTOR_ROUTE_TASK:
+        return task_config
+    shared_route = _load_fleet_pre_lector_route()
+    if shared_route is None:
+        return task_config
+    provider = str(task_config.get("provider") or "").strip().lower()
+    pinned = (provider not in ("", "auto") or bool(str(task_config.get("model") or "").strip())
+              or bool(str(task_config.get("base_url") or "").strip()))
+    if pinned and not all(str(task_config.get(key) or "").strip()
+                          for key in ("provider", "model", "base_url")):
+        raise AuxiliaryTaskRouteConfigError(
+            "Explicit cognitive_triage route must include provider, model, and base_url")
+    return _layer_over_inherited(shared_route, task_config)
+
+
+def _load_fleet_pre_lector_route() -> dict[str, Any] | None:
+    """Read the small fleet policy at the canonical root, never the full fleet config."""
+    from hermes_cli.config import get_hermes_home
+    from hermes_constants import get_default_hermes_root
+
+    path = get_default_hermes_root(home=get_hermes_home()) / _PRE_LECTOR_ROUTE_FILE
+    try:
+        if not path.exists():
+            return None
+        if path.is_symlink():
+            raise AuxiliaryTaskRouteConfigError("Fleet Pre-Lector route policy cannot be a symlink")
+        with path.open("rb") as policy_file:
+            raw = policy_file.read(4097)
+        if len(raw) > 4096:
+            raise AuxiliaryTaskRouteConfigError("Fleet Pre-Lector route policy exceeds 4 KiB")
+        import yaml
+        document = yaml.safe_load(raw.decode("utf-8"))
+    except AuxiliaryTaskRouteConfigError:
+        raise
+    except Exception as exc:
+        raise AuxiliaryTaskRouteConfigError("Fleet Pre-Lector route policy cannot be read") from exc
+    if not isinstance(document, dict) or set(document) != {"schema_version", "route"}:
+        raise AuxiliaryTaskRouteConfigError("Fleet Pre-Lector route policy has an invalid schema")
+    if type(document.get("schema_version")) is not int or document["schema_version"] != 1 \
+            or not isinstance(document.get("route"), dict):
+        raise AuxiliaryTaskRouteConfigError("Fleet Pre-Lector route policy has an unsupported schema")
+    route = document["route"]
+    if set(route) != {"provider", "model", "base_url"}:
+        raise AuxiliaryTaskRouteConfigError("Fleet Pre-Lector route policy must contain only provider, model, base_url")
+    if not all(isinstance(route.get(key), str) and route[key].strip()
+               for key in ("provider", "model", "base_url")):
+        raise AuxiliaryTaskRouteConfigError("Fleet Pre-Lector route policy requires provider, model, base_url")
+    from urllib.parse import urlsplit
+    endpoint = urlsplit(route["base_url"].strip())
+    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password \
+            or endpoint.query or endpoint.fragment:
+        raise AuxiliaryTaskRouteConfigError("Fleet Pre-Lector route endpoint must be a credential-free HTTPS URL")
+    return {key: route[key].strip() for key in ("provider", "model", "base_url")}
 
 
 # The fields that together pick WHERE a call goes. They travel as one unit: a provider pinned on an

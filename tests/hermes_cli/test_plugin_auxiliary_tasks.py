@@ -181,3 +181,98 @@ def test_inheritance_cycle_does_not_recurse(aux_home, patched_manager, caplog):
     with caplog.at_level(logging.WARNING, logger="agent.auxiliary_task_config"):
         assert resolve("plug_a")["timeout"] == 90
     assert "circular inherit_from" in caplog.text
+
+
+def _write_pre_lector_route(root, *, route=None, extra=""):
+    from pathlib import Path
+
+    body = route or "provider: NaN-Builders\nmodel: deepseek-v4-flash\nbase_url: https://api.nan.builders/v1"
+    path = Path(root) / "pre-lector-route.yaml"
+    route_lines = "\n".join(f"  {line}" for line in body.splitlines())
+    path.write_text(f"schema_version: 1\nroute:\n{route_lines}\n{extra}", encoding="utf-8")
+    return path
+
+
+def test_pre_lector_uses_fleet_route_independently_of_main_and_title(aux_home, patched_manager):
+    from agent.auxiliary_task_config import _get_auxiliary_task_config
+
+    _register(patched_manager, "cognitive_triage")
+    _write_pre_lector_route(aux_home)
+    _set_aux(title_generation={"provider": "OpenCode-Go", "model": "title-model",
+                               "base_url": "https://title.example.invalid"},
+             cognitive_triage={"timeout": 30})
+
+    first = _get_auxiliary_task_config("cognitive_triage")
+    assert (first["provider"], first["model"], first["base_url"]) == (
+        "NaN-Builders", "deepseek-v4-flash", "https://api.nan.builders/v1")
+    assert first["timeout"] == 30
+    assert not any(first.get(key) for key in ("fallback_chain", "fallback_model", "fallback_providers"))
+
+    _set_aux(title_generation={"provider": "another-provider", "model": "changed-title",
+                               "base_url": "https://changed.example.invalid"},
+             model={"provider": "another-provider", "default": "changed-main",
+                    "base_url": "https://main.example.invalid"})
+    second = _get_auxiliary_task_config("cognitive_triage")
+    assert (second["provider"], second["model"], second["base_url"]) == (
+        "NaN-Builders", "deepseek-v4-flash", "https://api.nan.builders/v1")
+
+
+def test_pre_lector_explicit_profile_route_overrides_fleet_tuple_atomically(aux_home, patched_manager):
+    from agent.auxiliary_task_config import _get_auxiliary_task_config
+
+    _register(patched_manager, "cognitive_triage")
+    _write_pre_lector_route(aux_home)
+    _set_aux(cognitive_triage={"provider": "custom", "model": "profile-model",
+                               "base_url": "https://profile.example.invalid", "api_mode": "chat_completions",
+                               "api_key": "profile-only-test-key", "timeout": 12},
+             title_generation={"provider": "title-provider", "model": "title-model",
+                               "base_url": "https://title.example.invalid",
+                               "api_key": "title-only-test-key"})
+
+    got = _get_auxiliary_task_config("cognitive_triage")
+    assert (got["provider"], got["model"], got["base_url"], got["api_mode"]) == (
+        "custom", "profile-model", "https://profile.example.invalid", "chat_completions")
+    assert got["timeout"] == 12
+    assert got["api_key"] == "profile-only-test-key"
+
+
+def test_pre_lector_policy_resolves_from_canonical_root_for_profile_home(tmp_path, monkeypatch, patched_manager):
+    from agent.auxiliary_task_config import _get_auxiliary_task_config
+
+    fleet_root = tmp_path / "fleet"
+    profile_home = fleet_root / "profiles" / "ragnar"
+    profile_home.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(profile_home))
+    _register(patched_manager, "cognitive_triage")
+    _write_pre_lector_route(fleet_root)
+
+    got = _get_auxiliary_task_config("cognitive_triage")
+
+    assert (got["provider"], got["model"], got["base_url"]) == (
+        "NaN-Builders", "deepseek-v4-flash", "https://api.nan.builders/v1")
+
+
+def test_incomplete_explicit_pre_lector_route_fails_closed(aux_home, patched_manager):
+    from agent.auxiliary_task_config import AuxiliaryTaskRouteConfigError, _get_auxiliary_task_config
+
+    _register(patched_manager, "cognitive_triage")
+    _write_pre_lector_route(aux_home)
+    _set_aux(cognitive_triage={"provider": "custom", "model": "profile-model"})
+
+    with pytest.raises(AuxiliaryTaskRouteConfigError):
+        _get_auxiliary_task_config("cognitive_triage")
+
+
+@pytest.mark.parametrize("contents", [
+    "schema_version: 1\nroute:\n  provider: NaN-Builders\n  model: deepseek-v4-flash\n  api_key: forbidden\n",
+    "schema_version: 1\nroute: []\n",
+    "schema_version: 99\nroute:\n  provider: NaN-Builders\n  model: deepseek-v4-flash\n  base_url: https://api.nan.builders/v1\n",
+])
+def test_invalid_pre_lector_fleet_policy_fails_closed(aux_home, patched_manager, contents):
+    from agent.auxiliary_task_config import AuxiliaryTaskRouteConfigError, _get_auxiliary_task_config
+
+    _register(patched_manager, "cognitive_triage")
+    (aux_home / "pre-lector-route.yaml").write_text(contents, encoding="utf-8")
+
+    with pytest.raises(AuxiliaryTaskRouteConfigError):
+        _get_auxiliary_task_config("cognitive_triage")

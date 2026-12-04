@@ -94,6 +94,21 @@ async def test_a_model_pick_on_a_messaging_chat_is_the_chats_next_turn_model(tmp
 
 
 @pytest.mark.asyncio
+async def test_catalog_policy_refuses_legacy_viewer_model_pick_before_side_effects(tmp_path):
+    runner, _source, route, viewer, root, fences = await _compressed_chat(tmp_path)
+    runner._agent_route_policy = object()
+    try:
+        result = await viewer.dispatch(_mutate(root, fences, 'model', {'model': 'legacy-pick'}, 'pick'))
+
+        assert result.get('error', {}).get('data', {}).get('reason') == 'catalog_route_selection_required', result
+        assert runner._session_model_override(route) is None
+        assert runner.session_store.get_model_override(route) is None
+    finally:
+        await viewer.close()
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_a_messaging_pick_is_fenced_by_its_receipt_and_revision(tmp_path):
     """An exact retry of an older pick answers its stored receipt (the chat keeps the newer level); a
     reused request id with another payload and a retry on stale fences are refused, as on LOCAL."""

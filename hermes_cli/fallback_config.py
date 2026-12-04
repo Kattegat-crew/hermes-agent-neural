@@ -5,7 +5,82 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from hermes_cli.route_policy import (
+    Route,
+    RouteCatalog,
+    RouteConfigurationError,
+    RouteReference,
+)
+
 logger = logging.getLogger(__name__)
+
+
+class LegacyFallbackDisabledError(RouteConfigurationError):
+    """Legacy fallback parsing was requested without explicit compatibility opt-in."""
+
+    def __init__(self) -> None:
+        super().__init__("legacy_fallback_compatibility_disabled")
+
+
+class LegacyFallbackConflictError(RouteConfigurationError):
+    """The two legacy fallback sources normalize to different route lists."""
+
+    def __init__(self) -> None:
+        super().__init__("legacy_fallback_sources_conflict")
+
+
+def parse_legacy_fallback_catalog(
+    config: dict[str, Any] | None,
+    *,
+    compatibility_enabled: bool = False,
+    known_pool_ids: set[str] | frozenset[str] | None = None,
+) -> RouteCatalog:
+    """Parse legacy fallback lists only when explicitly enabled and unambiguous.
+
+    Both legacy keys may coexist only when their normalized route identities and order match.
+    Provider/protocol equivalence is never guessed from names; every entry must declare a
+    protocol explicitly. The existing fallback consumers continue using their current parser.
+    """
+    if config is None:
+        config = {}
+    if not isinstance(config, dict):
+        raise RouteConfigurationError("invalid_legacy_fallback_config")
+
+    sources: list[tuple[tuple[str, Route], ...]] = []
+    for key in ("fallback_providers", "fallback_model"):
+        raw = config.get(key)
+        if raw is None:
+            continue
+        if not compatibility_enabled:
+            raise LegacyFallbackDisabledError()
+        candidates = [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else None
+        if candidates is None:
+            raise RouteConfigurationError("invalid_legacy_fallback_list")
+        parsed: list[tuple[str, Route]] = []
+        for index, entry in enumerate(candidates):
+            if not isinstance(entry, dict):
+                raise RouteConfigurationError("invalid_legacy_fallback_entry")
+            route = Route(
+                provider=entry.get("provider"),
+                model=entry.get("model"),
+                base_url=entry.get("base_url"),
+                protocol=entry.get("protocol"),
+                account_pool_id=entry.get("account_pool_id"),
+            )
+            route_ref = entry.get("route_ref", f"fallback-{index}")
+            parsed.append((RouteReference(route_ref).value, route))
+        sources.append(tuple(parsed))
+
+    if len(sources) == 2 and sources[0] != sources[1]:
+        raise LegacyFallbackConflictError()
+    selected = sources[0] if sources else ()
+    routes = dict(selected)
+    fallback_refs = tuple(reference for reference, _ in selected)
+    return RouteCatalog(
+        routes,
+        fallback_refs=fallback_refs,
+        known_pool_ids=known_pool_ids,
+    )
 
 
 def _normalized_base_url(value: Any) -> str:

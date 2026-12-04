@@ -7,6 +7,7 @@ keeps intercepting them at call time.
 
 from __future__ import annotations
 
+
 import asyncio
 import dataclasses
 import json
@@ -30,6 +31,59 @@ from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
 from utils import is_truthy_value
+
+
+def _turn_route_binding(turn_route, agent):
+    """Build a scoped Pre-Lector dispatcher over the exact primary client for this turn."""
+    from contextlib import nullcontext
+    from agent.route_trace import trace_route_selected
+    from agent.turn_route_binding import TurnRouteBindingError, bind_turn_route, canonical_route_protocol
+
+    route_context = turn_route.get("route_context") if isinstance(turn_route, dict) else None
+    if route_context is None:
+        return nullcontext()
+    route = route_context.route
+    runtime = turn_route.get("runtime") or {}
+    expected_pool = runtime.get("credential_pool")
+
+    def dispatch(**request):
+        expected_protocol = canonical_route_protocol(route.protocol)
+        if expected_protocol != "chat_completions":
+            raise TurnRouteBindingError("turn_route_protocol_unsupported")
+        if not route.account_pool_id or expected_pool != route.account_pool_id:
+            raise TurnRouteBindingError("turn_route_pool_unattested")
+        if (
+            getattr(agent, "provider", None) != route.provider
+            or getattr(agent, "model", None) != route.model
+            or (getattr(agent, "base_url", "") or "").strip().rstrip("/") != route.base_url
+            or getattr(agent, "api_mode", None) != expected_protocol
+            or getattr(agent, "_credential_pool", None) is not expected_pool
+        ):
+            raise TurnRouteBindingError("turn_route_runtime_mismatch")
+        ensure_client = getattr(agent, "_ensure_primary_openai_client", None)
+        if not callable(ensure_client):
+            raise TurnRouteBindingError("turn_route_client_unavailable")
+        client = ensure_client(reason="pre_lector_cognitive_triage")
+        try:
+            from hermes_cli.route_policy import Route as _Route
+            client_base_url = _Route(route.provider, route.model, str(client.base_url), route.protocol).base_url
+        except Exception:
+            raise TurnRouteBindingError("turn_route_client_identity_unattested") from None
+        if client_base_url != route.base_url:
+            raise TurnRouteBindingError("turn_route_client_identity_unattested")
+        wire_request = {"model": route.model, "messages": request["messages"], "stream": False}
+        for key in ("temperature", "max_tokens", "timeout", "extra_body"):
+            value = request.get(key)
+            if value is not None:
+                wire_request[key] = value
+        response = client.chat.completions.create(**wire_request)
+        return route.provider, route.model, response
+
+    # Content-free observability (C05): the bound main-route selection, correlated by the
+    # context's opaque turn_id — never the session id. Stream flag = the agent's effective setting.
+    trace_route_selected(route_context, request_kind="main",
+                         stream=not bool(getattr(agent, "_disable_streaming", False)))
+    return bind_turn_route(route_context.with_dispatch(dispatch))
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -1392,7 +1446,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from gateway.session_secret_prompt import secret_prompt_scope
             from gateway.session_sudo_prompt import sudo_prompt_scope
             from gateway.session_vault_prompt import vault_prompt_scope
-            with sudo_prompt_scope(self, agent), secret_prompt_scope(self, agent), vault_prompt_scope(self, agent):
+            with (
+                sudo_prompt_scope(self, agent),
+                secret_prompt_scope(self, agent),
+                vault_prompt_scope(self, agent),
+                _turn_route_binding(turn_route, agent),
+            ):
                 result = run_classic_cli_turn(self, lambda: self._run_conversation_with_approval(
                     agent, agent_history, observed_group_context, persist_msg, persist_ts))
         finally:

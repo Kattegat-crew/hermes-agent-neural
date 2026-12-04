@@ -693,37 +693,12 @@ def should_decouple_tools_for_turn(
 
 
 def apply_dynamic_turn_tiering(agent: Any, messages: list[Any], tool_turns: int = 0) -> dict[str, str] | None:
-    """Maintain model stability for KV-cache preservation while enforcing cross-provider failover.
+    """Preserve the provider/model tuple already selected for this request.
 
-    Does NOT swap models per turn via keyword/length heuristics (Option 2: Native Self-Escalation).
-    If active provider failover (`agent._fallback_activated` or `OpenCode-Go` provider) is engaged,
-    pins the turn to `fallback_go_model` (`mimo-v2.6-flash`) so requests do not bounce back to
-    `NaN-Builders` during an outage.
+    Historical dynamic tiering inferred a fallback model from provider labels and mutated only
+    ``agent.model`` after the fallback binder had selected the provider, client, and capabilities.
+    Route selection belongs to the binder; request assembly must not rewrite it.
     """
-    if agent is None or getattr(agent, "_session_model_pinned", False):
-        return None
-    if getattr(agent, "is_cron", False) or getattr(agent, "_delegate_depth", 0) > 0:
-        return None
-
-    provider_lc = str(getattr(agent, "provider", "") or "").strip().lower()
-    requested_lc = str(getattr(agent, "requested_provider", "") or "").strip().lower()
-    in_failover = bool(getattr(agent, "_fallback_activated", False)) or (
-        "opencode" in provider_lc or "opencode" in requested_lc
-    )
-    if not in_failover:
-        return None
-
-    tier_cfg = getattr(agent, "_dynamic_tiering_cfg", None)
-    go_model = (
-        str(tier_cfg.get("fallback_go_model") or "mimo-v2.6-flash")
-        if isinstance(tier_cfg, dict)
-        else "mimo-v2.6-flash"
-    )
-    if go_model and getattr(agent, "model", None) != go_model:
-        agent.model = go_model
-
-    rc = getattr(agent, "reasoning_config", None)
-    effort = str(rc.get("effort", "medium")) if isinstance(rc, dict) else "medium"
-    return {"tier": "native", "model": go_model, "reasoning_effort": effort, "failover": "True"}
+    return None
 
 

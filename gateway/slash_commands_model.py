@@ -580,6 +580,11 @@ class GatewayModelCommandsMixin:
         from gateway.run import _hermes_home
         from hermes_cli.model_switch import parse_model_switch_args, resolve_persist_behavior
 
+        policy = getattr(self, "_agent_route_policy", None)
+        raw_args = event.get_command_args().strip()
+        if policy is not None:
+            return await self._handle_catalog_model_selection(event, raw_args)
+
         profile_home = None
         if getattr(getattr(self, "config", None), "multiplex_profiles", False):
             profile_home = self._resolve_profile_home_for_source(event.source)
@@ -632,6 +637,107 @@ class GatewayModelCommandsMixin:
         if guard_fired:
             return guard_reply
         return await self._commit_model_switch_locked(result, ctx, source=source, picker=False)
+
+    async def _handle_catalog_model_selection(self, event: MessageEvent, raw_args: str) -> str:
+        """Select or clear an opt-in catalog route on this live conversation only.
+
+        This path intentionally bypasses legacy model discovery and persistence: catalog refs are
+        policy-owned identities, not provider/model input, and only a direct user command is trusted.
+        """
+        from agent.route_resolution import RouteSelectionIntent, RouteSelectionError, create_route_selection
+        from gateway.session_identity import identity_of
+
+        command = raw_args.lower()
+        if command in {"", "catalog"}:
+            refs = sorted(self._agent_route_policy.catalog.routes)
+            return "Catalog routes: " + (", ".join(f"`{ref}`" for ref in refs) if refs else "none")
+        if command != "reset" and not raw_args.startswith("route:"):
+            return "Catalog policy is active. Use `/model catalog`, `/model route:<catalog-ref>`, or `/model reset`; `--global`, `--once`, provider, and bare-model switches are unsupported."
+
+        source = await asyncio.to_thread(self._normalize_source_for_session_key, event.source)
+        key = self._session_key_for_source(source)
+        state = self._peek_session_state(key) if key else None
+        if state is None:
+            return "No live conversation is available for a session route selection."
+        actor_id = str(getattr(source, "user_id", "") or "").strip()
+        identity = identity_of(source)
+        if not actor_id or identity is None:
+            return "The current user or routing identity could not be verified."
+        try:
+            entry = await self.async_session_store.get_or_create_session(source)
+        except Exception:
+            return "The current conversation identity could not be verified."
+        conversation_id = str(getattr(entry, "session_id", "") or "").strip()
+        if not conversation_id:
+            return "The current conversation identity could not be verified."
+        conversation = state.conversation
+        if raw_args.lower() == "reset":
+            from agent.route_resolution import resolve_effective_route
+            effective = resolve_effective_route(
+                self._agent_route_policy, profile_id=identity.runtime_profile,
+                adapter_id=str(getattr(source.platform, "value", source.platform) or ""),
+                channel_id=str(getattr(source, "chat_id", "") or ""),
+                conversation_session_id=conversation_id,
+            )
+            return await self._guard_catalog_route_change(
+                event, source, key, effective.route, lambda: self._clear_catalog_selection(conversation),
+            )
+        route_ref = raw_args[len("route:"):].strip()
+        if not route_ref:
+            return "Use `/model route:<catalog-ref>` or `/model reset`."
+        try:
+            selection = create_route_selection(
+                self._agent_route_policy,
+                RouteSelectionIntent(
+                    route_ref=route_ref, actor="user", profile_id=identity.runtime_profile,
+                    adapter_id=str(getattr(source.platform, "value", source.platform) or ""),
+                    channel_id=str(getattr(source, "chat_id", "") or ""),
+                    conversation_session_id=conversation_id, explicit_action=True,
+                ),
+            )
+        except RouteSelectionError:
+            return "That catalog route is unavailable for the current policy."
+        route = self._agent_route_policy.catalog.resolve(route_ref)
+        return await self._guard_catalog_route_change(
+            event, source, key, route, lambda: self._store_catalog_selection(conversation, selection),
+        )
+
+    @staticmethod
+    def _store_catalog_selection(conversation, selection) -> str:
+        conversation.route_selection = selection
+        return "Session route selection recorded for the next turn."
+
+    @staticmethod
+    def _clear_catalog_selection(conversation) -> str:
+        conversation.route_selection = None
+        return "Session route selection cleared; the current channel/profile policy applies."
+
+    async def _guard_catalog_route_change(self, event, source, session_key, route, apply_change) -> str:
+        """Reuse model cost/data/context guards; uncertainty fails closed before selection changes."""
+        try:
+            from hermes_cli.model_selection_guards import (
+                combined_selection_warning, selection_context_for_agent,
+            )
+            warning = await asyncio.to_thread(
+                combined_selection_warning, route.model, provider=route.provider,
+                base_url=route.base_url, api_key="", model_info=None,
+                selection_context=selection_context_for_agent(self._cached_agent_for(session_key)),
+            )
+        except Exception:
+            return "Could not verify the model selection safeguards; no route change was made."
+        if warning is None:
+            return apply_change()
+
+        async def confirm(choice: str) -> str:
+            if choice not in {"once", "always"}:
+                return t("gateway.model.switch_cancelled", model=warning.model)
+            return apply_change()
+
+        prefix = self._typed_command_prefix_for(event.source.platform)
+        message = t("gateway.model.guard_confirm", title=warning.title, message=warning.message, prefix=prefix)
+        return await self._request_slash_confirm(
+            event=event, command="model", title=warning.title, message=message, handler=confirm,
+        )
 
     def _channel_default_route(self, source, config_path) -> tuple[str, str]:
         """``(model, provider)`` this chat runs with no session override: channel_overrides, else the

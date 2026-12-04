@@ -39,6 +39,110 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 # ``_resolve_turn_agent_config``'s default tier: the runner's per-turn ``_service_tier``.
 _TIER_FROM_RUNNER = object()
+_UNRESOLVED_SESSION_POLICY = object()
+
+
+def apply_route_policy_to_runtime(model: str, runtime: dict, effective_route):
+    """Apply a selected catalog model only when its full transport identity already owns runtime.
+
+    C02 resolves a turn's scope. C03 binds provider/account credentials for routes that differ
+    from the existing runtime. Until then, refusing a mismatch is safer than pairing a catalog
+    endpoint with credentials resolved for a different provider or host.
+    """
+    from agent.route_resolution import RouteSelectionError
+
+    route = effective_route.route
+    from agent.turn_route_binding import canonical_route_protocol
+    expected_protocol = canonical_route_protocol(route.protocol)
+    identity_matches = (
+        runtime.get("provider") == route.provider
+        and (runtime.get("base_url") or "").strip().rstrip("/") == route.base_url
+        and runtime.get("api_mode") == expected_protocol
+    )
+    if not identity_matches:
+        # Resolve credentials independently for the selected provider. Never copy the current
+        # runtime's API key onto a different endpoint/provider.
+        try:
+            from gateway.run import _resolve_runtime_agent_kwargs_for_provider
+            target_runtime = _resolve_runtime_agent_kwargs_for_provider(route.provider, target_model=route.model)
+        except Exception:
+            raise RouteSelectionError("route_target_credential_unavailable") from None
+        if (
+            target_runtime.get("provider") != route.provider
+            or (target_runtime.get("base_url") or "").strip().rstrip("/") != route.base_url
+            or target_runtime.get("api_mode") != expected_protocol
+        ):
+            raise RouteSelectionError("route_target_identity_unattested")
+        runtime = target_runtime
+    if runtime.get("credential_pool") != route.account_pool_id:
+        raise RouteSelectionError("route_account_pool_unbound")
+    return route.model, runtime
+
+
+def _resolve_injected_route_policy(
+    runner, source, session_key, conversation_session_id, model, runtime_kwargs
+):
+    """Apply an explicitly injected parsed F02 policy at the real gateway turn boundary.
+
+    No policy means the pre-existing route path is untouched. The policy is dependency-injected
+    rather than loaded or activated by this resolver; production wiring belongs to the paired
+    fleet integration task.
+    """
+    policy = getattr(runner, "_agent_route_policy", None)
+    if policy is None:
+        return model, runtime_kwargs
+    from agent.route_resolution import resolve_effective_route
+    from gateway.session_identity import identity_of
+
+    identity = identity_of(source) if source is not None else None
+    if identity is None:
+        from agent.route_resolution import RouteSelectionError
+        raise RouteSelectionError("routing_identity_unavailable")
+    state = runner._peek_session_state(session_key) if session_key else None
+    conversation = state.conversation if state else None
+    selection = getattr(conversation, "route_selection", None)
+    if not conversation_session_id and state is not None:
+        turn = getattr(state, "turn", None)
+        turn_context = getattr(turn, "ctx", None)
+        if (
+            turn_context is not None
+            and getattr(turn_context, "session_key", None) == session_key
+            and getattr(turn_context, "source", None) is source
+        ):
+            context_session_id = getattr(turn_context, "session_id", None)
+            if isinstance(context_session_id, str) and context_session_id.strip():
+                conversation_session_id = context_session_id
+    if source is None:
+        profile_id, adapter_id, channel_id = identity.runtime_profile, "", ""
+    else:
+        profile_id = identity.runtime_profile
+        platform = getattr(source, "platform", "")
+        adapter_id = getattr(platform, "value", platform)
+        adapter_id = str(adapter_id or "").strip()
+        channel_id = str(getattr(source, "chat_id", "") or "").strip()
+    effective = resolve_effective_route(
+        policy,
+        profile_id=profile_id,
+        adapter_id=adapter_id,
+        channel_id=channel_id,
+        conversation_session_id=conversation_session_id,
+        selection=selection,
+    )
+    if effective.selection_invalidated and conversation is not None:
+        conversation.route_selection = None
+    result = apply_route_policy_to_runtime(model, runtime_kwargs, effective)
+    if effective.one_turn_selection and conversation is not None:
+        conversation.route_selection = None
+    routed_model, routed_runtime = result
+    # This contains only validated non-secret identity. The gateway removes it before constructing
+    # AIAgent and binds a short-lived host callback around the conversation instead.
+    from agent.turn_route_binding import TurnRouteContext
+    routed_runtime = dict(routed_runtime)
+    routed_runtime["_agent_route_context"] = TurnRouteContext(
+        effective.route, effective.epoch,
+        profile_id=profile_id, adapter_id=adapter_id, channel_id=channel_id,
+    )
+    return routed_model, routed_runtime
 
 
 def _resolve_policy_agent_runtime(runner, policy, *, fallback=True) -> tuple[str, dict]:
@@ -186,6 +290,38 @@ class GatewayTurnPrepareMixin:
     def _resolve_session_agent_runtime(
         self, *, source: Optional[SessionSource] = None, session_key: Optional[str] = None,
         user_config: Optional[dict] = None, fallback: bool = True,
+        conversation_session_id: Optional[str] = None,
+    ) -> tuple[str, dict]:
+        """Resolve the legacy runtime, then apply an injected catalog policy to every return path.
+
+        The explicit conversation ID is separate from the channel/session key: a key names a
+        routing bucket but cannot authorize a current-session route choice on its own.
+        """
+        injected_policy = getattr(self, "_agent_route_policy", None)
+        resolved_policy = _UNRESOLVED_SESSION_POLICY
+        if injected_policy is not None:
+            from agent.route_resolution import RouteSelectionError
+            from gateway.session_policy import policy_for_source
+
+            # Frozen LOCAL/hosted launch policies own endpoint, credential scope, and tenant
+            # authority. C02 cannot safely overlay them before C03 binds catalog routes there.
+            resolved_policy = policy_for_source(self, source) if source is not None else None
+            if resolved_policy is not None:
+                raise RouteSelectionError("launch_policy_route_binding_required")
+        model, runtime_kwargs = self._resolve_legacy_session_agent_runtime(
+            source=source, session_key=session_key, user_config=user_config, fallback=fallback,
+            _resolved_policy=resolved_policy,
+        )
+        if injected_policy is not None:
+            model, runtime_kwargs = _resolve_injected_route_policy(
+                self, source, session_key, conversation_session_id, model, runtime_kwargs
+            )
+        return model, runtime_kwargs
+
+    def _resolve_legacy_session_agent_runtime(
+        self, *, source: Optional[SessionSource] = None, session_key: Optional[str] = None,
+        user_config: Optional[dict] = None, fallback: bool = True,
+        _resolved_policy: Any = _UNRESOLVED_SESSION_POLICY,
     ) -> tuple[str, dict]:
         """Resolve model/runtime for a session.
 
@@ -199,7 +335,10 @@ class GatewayTurnPrepareMixin:
         # Every exit path starts clean: a stale notice must never attach to another session's next
         # turn (#74349). Set again below only when THIS resolution fell back.
         self._pre_agent_fallback_notice = None
-        policy = policy_for_source(self, source) if source is not None else None
+        policy = (
+            policy_for_source(self, source) if source is not None
+            else None
+        ) if _resolved_policy is _UNRESOLVED_SESSION_POLICY else _resolved_policy
         if policy is not None:
             return _resolve_policy_agent_runtime(self, policy, fallback=fallback)
         skey = self._resolve_session_key_or_none(source, session_key)
@@ -303,12 +442,30 @@ class GatewayTurnPrepareMixin:
                 "credential_pool", "max_tokens", "capabilities",
             )
         }
+        route_context = runtime_kwargs.get("_agent_route_context")
+        if route_context is not None:
+            from agent.turn_route_binding import TurnRouteContext, canonical_route_protocol
+            if not isinstance(route_context, TurnRouteContext):
+                from agent.route_resolution import RouteSelectionError
+                raise RouteSelectionError("invalid_turn_route_context")
+            route = route_context.route
+            if (
+                route.model != model
+                or route.provider != runtime.get("provider")
+                or route.base_url != (runtime.get("base_url") or "").strip().rstrip("/")
+                or canonical_route_protocol(route.protocol) != runtime.get("api_mode")
+                or runtime_kwargs.get("credential_pool") != route.account_pool_id
+            ):
+                # A later API/one-turn route selection may change the runtime. Do not let stale
+                # policy metadata steer an auxiliary request for that different route.
+                route_context = None
         runtime["args"] = list(runtime["args"] or [])
         runtime["capabilities"] = dict(runtime["capabilities"] or {})
         base_request_overrides = dict(runtime_kwargs.get("request_overrides") or {})
         route = {
             "model": model,
             "runtime": runtime,
+            "route_context": route_context,
             "signature": (
                 model, runtime["provider"], runtime["requested_provider"], runtime["base_url"],
                 runtime["api_mode"], runtime["command"], tuple(runtime["args"]),

@@ -79,6 +79,14 @@ async def apply_chat_pick(authority, ref, owner, live, params, *, principal_id):
     from hermes_state_mutations import validate_action
     operation, payload = params['operation'], params['payload']
     validate_action(operation, payload)
+    if operation == 'model' and getattr(authority.runner, '_agent_route_policy', None) is not None:
+        # Viewer model picks enter the legacy provider/model switch path below. Until this surface
+        # can present the catalog choice and its cost/access confirmation flow, reject before
+        # preparing a receipt or touching model state; native /model remains the supported owner.
+        raise RuntimeStoreError(
+            'catalog_route_selection_required',
+            detail='Use /model catalog or /model route:<catalog-ref> in the chat.',
+        )
     key, digest = chat_pick_key(principal_id, owner.session_id, params)
     fenced = dict(epoch=authority.epoch, key=key, digest=digest, session_id=owner.session_id, params=params)
     prepared = await asyncio.to_thread(prepare_chat_pick, authority.db, **fenced)

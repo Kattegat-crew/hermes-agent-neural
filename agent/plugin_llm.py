@@ -550,6 +550,10 @@ class PluginLlm:
         eff_provider, eff_model, eff_agent, eff_profile = _check_overrides(
             policy, requested_provider=provider, requested_model=model, requested_agent_id=agent_id,
             requested_profile=profile)
+        if self._plugin_id == "pre-lector-cognitivo" and eff_task == "cognitive_triage" and any(
+            (eff_provider, eff_model, eff_agent, eff_profile)
+        ):
+            raise PluginLlmTrustError("cognitive_triage route override is not permitted")
         extra_body = None
         if spec is not None:
             messages = _build_structured_messages(**spec)
@@ -605,6 +609,8 @@ class PluginLlm:
         """Host ``call_llm`` (lazy import: circular deps at plugin discovery) →
         ``(provider, model, response)``. An injected ``sync_caller`` replaces the
         whole path and receives the call kwargs."""
+        if self._uses_cognitive_triage_route(kw):
+            return self._invoke_cognitive_triage_route(kw)
         if self._sync_caller is not None:
             return self._sync_caller(**kw)
         from agent.auxiliary_client import call_llm
@@ -613,11 +619,51 @@ class PluginLlm:
 
     async def _invoke_async(self, kw: dict[str, Any]) -> tuple[str, str, Any]:
         """Async sibling of :meth:`_invoke_sync` (``async_call_llm`` / ``async_caller``)."""
+        if self._uses_cognitive_triage_route(kw):
+            import asyncio
+            return await asyncio.to_thread(self._invoke_cognitive_triage_route, kw)
         if self._async_caller is not None:
             return await self._async_caller(**kw)
         from agent.auxiliary_client import async_call_llm
         call_kw, route_info = self._host_kwargs(kw)
         return self._attributed(kw, await async_call_llm(**call_kw), route_info)
+
+    def _uses_cognitive_triage_route(self, kw: dict[str, Any]) -> bool:
+        if self._plugin_id != "pre-lector-cognitivo" or kw.get("task") != "cognitive_triage":
+            return False
+        from agent.auxiliary_task_config import _get_auxiliary_task_config
+
+        task_config = _get_auxiliary_task_config("cognitive_triage")
+        return not any(str(task_config.get(key) or "").strip()
+                       for key in ("provider", "model", "base_url"))
+
+    def _invoke_cognitive_triage_route(self, kw: dict[str, Any]) -> tuple[str, str, Any]:
+        """Run an unconfigured legacy Pre-Lector task on the host-bound primary route.
+
+        A selected profile or fleet auxiliary route bypasses this compatibility branch and
+        uses the normal auxiliary resolver, which keeps provider credentials bound to that route.
+        """
+        from agent.turn_route_binding import TurnRouteBindingError, current_turn_route
+
+        route = current_turn_route()
+        if route is None or route.dispatch is None:
+            raise TurnRouteBindingError("turn_route_unavailable")
+        if any(kw.get(key) for key in ("provider_override", "model_override", "profile_override")):
+            raise PluginLlmTrustError("cognitive_triage route override is not permitted")
+        # C05: one content-free selection event for the aux dispatch (never streaming, never
+        # message text — agent.route_trace owns the allowlist).
+        from agent.route_trace import trace_route_selected
+
+        trace_route_selected(route, request_kind="aux", stream=False)
+        return route.dispatch(
+            messages=kw["messages"],
+            model=route.route.model,
+            temperature=kw["temperature"],
+            max_tokens=kw["max_tokens"],
+            timeout=kw["timeout"],
+            extra_body=kw["extra_body"],
+            route_metadata=route.metadata(),
+        )
 
 
 def make_plugin_llm_for_test(*, plugin_id: str, policy: _TrustPolicy, sync_caller: Optional[Callable[..., Any]] = None,
