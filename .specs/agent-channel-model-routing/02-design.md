@@ -4,7 +4,7 @@
 - **Status**: Phase 2 design approved on 2026-12-03; Phase 4 is underway in isolated DEV worktrees only. Core runtime implementation remains incomplete.
 - **Owner**: Hermes core request assembly, route resolution seams, and provider transport.
 - **Date**: 2026-12-03
-- **Approval boundary**: Phase 1 and Phase 2 approved; only preparation of Phase 3 tasks is authorized. No implementation approval.
+- **Approval boundary**: Phase 1 and Phase 2 approved; the operator explicitly authorized this paired Pre-Lector route implementation on 2026-12-03. Other fleet routing tasks and rollout actions remain independently bounded.
 - **Normative ownership**: Fleet operator policy and migration are canonical in the companion design. This document defines the core runtime/transport contract only.
 
 ## 1. Context and Boundaries
@@ -69,7 +69,7 @@ Transport receives a validated route and a separate credential resolver input; s
 
 ## 4. Main, Auxiliary, and Failure State
 
-Main and Pre-Lector requests share the same immutable turn route snapshot by default. An intentional auxiliary exception is a separately configured route ref and cannot be inferred from `title_generation`. The Dec 1 Ragnar OpenCode-Go/DeepSeek pin is historical and was later moved to NaN-Builders/deepseek-v4-flash on 2026-12-03 18:43 via a guarded cfgctl apply; the per-turn source-to-wire inheritance claim still requires verification. A failure of the auxiliary call alone does not switch the primary, abort triage, or rewrite defaults; use the plugin's already-defined local/equation-only fallback and preserve the four outcome semantics in the fleet design.
+Pre-Lector dispatches through its registered auxiliary task route, not the main route bridge. The canonical fleet-root `pre-lector-route.yaml` supplies the independently selected NaN-Builders / `deepseek-v4-flash` route; a profile's explicit route overrides the whole provider/model/endpoint bundle. Main model and `title_generation` changes cannot alter that default. The old root pin was operator-applied at 18:43, and the targeted cfgctl cleanup removes only its route keys after resolver verification. A failure of the auxiliary call alone does not switch the primary, abort triage, or rewrite defaults; use the plugin's already-defined local/equation-only fallback and preserve the four outcome semantics in the fleet design.
 
 A turn-scoped eligibility coordinator keeps a monotonic set of excluded **known** account-pool IDs. Thus an auxiliary call that definitively exhausts a known pool before the main request updates the context before the primary dispatch; a later auxiliary call sees primary's exclusions. If an auxiliary route fails transiently, the primary route remains unchanged. If main inference definitively exhausts a pool, later auxiliary inference cannot resurrect it. No result already emitted to a streaming client may be transparently replayed through another provider; return the terminal error rather than duplicate/contradict partial output.
 
@@ -101,4 +101,4 @@ No tests were run for this passive design. The implementation phase must add det
 
 ## 8. Approval Gate
 
-Phase 2 design approved on 2026-12-03. Phase 4 is underway in isolated local worktrees after separate operator authorization; this document does not authorize config migration, service restart, provider traffic, production action, or endpoint substitution. See the canonical fleet design for operator policy, inventory, rollout, and rollback constraints.
+Phase 2 design approved on 2026-12-03. The scoped F06 independent route implementation and DEV config cleanup are complete; this document does not authorize broader config migration, service restart, provider traffic, production action, or endpoint substitution. See the canonical fleet design for operator policy, inventory, rollout, and rollback constraints.

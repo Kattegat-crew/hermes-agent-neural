@@ -224,6 +224,39 @@ def _classified(reason=FailoverReason.billing, status=402, context=None) -> Clas
     )
 
 
+def test_selected_prelector_aux_route_uses_native_auxiliary_dispatch(monkeypatch):
+    """A configured triage route must bypass the legacy main-route bridge."""
+    import agent.auxiliary_client as auxiliary_client
+    import agent.auxiliary_task_config as auxiliary_task_config
+
+    selected = {"provider": ALT_PROVIDER, "model": ALT_MODEL, "base_url": ALT_ENDPOINT}
+    monkeypatch.setattr(auxiliary_task_config, "_get_auxiliary_task_config", lambda task: selected)
+    import agent.plugin_llm as plugin_llm
+    monkeypatch.setattr(plugin_llm, "_resolve_task_ownership",
+                        lambda _: (frozenset({"cognitive_triage"}), frozenset()))
+    calls = []
+
+    def fake_call_llm(**kwargs):
+        calls.append(kwargs)
+        kwargs["route_info"].update(provider=ALT_PROVIDER, model=ALT_MODEL)
+        return SimpleNamespace(text='{"route":"DIRECT_REPLY"}')
+
+    monkeypatch.setattr(auxiliary_client, "call_llm", fake_call_llm)
+    primary_dispatches = []
+    primary_context = TurnRouteContext(_route(model="main-model"), "main-epoch",
+                                       dispatch=lambda **kwargs: primary_dispatches.append(kwargs))
+    plugin = _triage_llm()
+    result = None
+
+    with bind_turn_route(primary_context):
+        result = plugin.complete([{"role": "user", "content": PROMPT_SENTINEL}], task="cognitive_triage")
+
+    assert result.provider == ALT_PROVIDER and result.model == ALT_MODEL
+    assert len(calls) == 1
+    assert calls[0]["task"] == "cognitive_triage"
+    assert primary_dispatches == []
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     hermes_home = tmp_path / ".hermes"

@@ -629,13 +629,19 @@ class PluginLlm:
         return self._attributed(kw, await async_call_llm(**call_kw), route_info)
 
     def _uses_cognitive_triage_route(self, kw: dict[str, Any]) -> bool:
-        return self._plugin_id == "pre-lector-cognitivo" and kw.get("task") == "cognitive_triage"
+        if self._plugin_id != "pre-lector-cognitivo" or kw.get("task") != "cognitive_triage":
+            return False
+        from agent.auxiliary_task_config import _get_auxiliary_task_config
+
+        task_config = _get_auxiliary_task_config("cognitive_triage")
+        return not any(str(task_config.get(key) or "").strip()
+                       for key in ("provider", "model", "base_url"))
 
     def _invoke_cognitive_triage_route(self, kw: dict[str, Any]) -> tuple[str, str, Any]:
-        """Run the one approved Pre-Lector task on the host-bound primary route.
+        """Run an unconfigured legacy Pre-Lector task on the host-bound primary route.
 
-        This branch deliberately does not fall through to the generic auxiliary resolver:
-        that resolver may select credentials from another provider or account pool.
+        A selected profile or fleet auxiliary route bypasses this compatibility branch and
+        uses the normal auxiliary resolver, which keeps provider credentials bound to that route.
         """
         from agent.turn_route_binding import TurnRouteBindingError, current_turn_route
 
