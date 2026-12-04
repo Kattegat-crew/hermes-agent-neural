@@ -276,3 +276,22 @@ def test_invalid_pre_lector_fleet_policy_fails_closed(aux_home, patched_manager,
 
     with pytest.raises(AuxiliaryTaskRouteConfigError):
         _get_auxiliary_task_config("cognitive_triage")
+
+
+def test_pre_lector_route_does_not_need_third_party_pyyaml(aux_home, patched_manager, monkeypatch):
+    """The fleet policy must parse with the bundled ``hermes_yaml``; the runtime ships
+    ``ruamel`` and never PyYAML, so a bare ``import yaml`` kills every triage turn."""
+    import sys
+
+    from agent.auxiliary_task_config import _get_auxiliary_task_config
+
+    _register(patched_manager, "cognitive_triage")
+    _write_pre_lector_route(aux_home)
+    _set_aux(cognitive_triage={"timeout": 30})
+    monkeypatch.setitem(sys.modules, "yaml", None)  # `import yaml` now raises ImportError
+
+    got = _get_auxiliary_task_config("cognitive_triage")
+
+    assert (got["provider"], got["model"], got["base_url"]) == (
+        "NaN-Builders", "deepseek-v4-flash", "https://api.nan.builders/v1")
+    assert got["timeout"] == 30
