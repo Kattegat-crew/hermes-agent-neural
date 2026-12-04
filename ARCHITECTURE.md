@@ -11,6 +11,8 @@
 | **Tools & Memory** | `tools/` (`memory_tool_store.py`, `skills_tool.py`, `hook_output_spill.py`) | On-demand memory search (`MemoryStore`), skill loading, and `10,000`-char hook spill protection. |
 | **Bundled Fleet Catalog** | `skills/`, `optional-skills/`, `plugins/` | Shipped product skills and bundled plugins (distinct from repo engineering skills in `.skills/` -> `.agents/skills/`). |
 
+The dated DEV route matrix and Pre-Lector observations are in `/opt/hermes-agent-data/.specs/agent-channel-model-routing/audit-2026-12-03.md`; the active operator preference and implementation evidence are tracked separately in the paired route design/tasks and isolated worktrees. Phase 1/2 are approved and Phase 4 is underway in local isolated worktrees, not in this active checkout. A Dec 3 guarded apply changed only root Ragnar's primary model fields to NaN Builders / `deepseek-v4-flash`; no restart occurred. One fresh Ragnar Discord turn at 08:35:33 was observed on `custom/deepseek-v4-flash` with client endpoint `api.nan.builders/v1` and matching API request #1 at 08:35:53; the 08:35:41 auxiliary call remained `deepseek-v4.1-flash`. This does not prove other channels or Roshi; no agent-sent probes occurred, and the root Pre-Lector pin was not changed. Core `pre_llm_call` currently supplies model/platform but not normalized provider, endpoint, or account-pool identity; routing remains unimplemented in core.
+
 ---
 
 ## 2. Core Invariants

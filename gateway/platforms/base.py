@@ -3827,8 +3827,27 @@ class BasePlatformAdapter(ABC):
         (False)."""
         guard = interrupt_event or asyncio.Event()
         self._active_sessions[session_key] = guard
-        task = asyncio.create_task(self._process_message_background(event, session_key))
+        head_commit = None
+        commits = None
+        if self._shared_runtime_owns_input(event):
+            try:
+                head_commit = asyncio.get_running_loop().create_future()
+            except RuntimeError:
+                head_commit = None
+            if head_commit is not None:
+                commits = self.__dict__.setdefault("_shared_burst_commits", {})
+                commits[session_key] = head_commit
+                head_commit.add_done_callback(
+                    lambda fut: commits.get(session_key) is fut and commits.pop(session_key, None))
+        coro = (self._process_message_background(event, session_key, head_commit=head_commit)
+                if head_commit is not None else self._process_message_background(event, session_key))
+        task = asyncio.create_task(coro)
+        if head_commit is not None and hasattr(task, "add_done_callback"):
+            task.add_done_callback(
+                lambda _t, _hc=head_commit: not _hc.done() and _hc.set_result(None))
         if not self._track_session_task(session_key, task):
+            if head_commit is not None and not head_commit.done():
+                head_commit.set_result(None)
             self._session_tasks.pop(session_key, None)
             self._release_session_guard(session_key, guard=guard)
             return False
@@ -4444,7 +4463,8 @@ class BasePlatformAdapter(ABC):
         elif current_task is not None and self._session_tasks.get(session_key) is current_task:
             self._cleanup_finished_session_task(session_key, interrupt_event)
 
-    async def _process_message_background(self, event: MessageEvent, session_key: str) -> None:
+    async def _process_message_background(self, event: MessageEvent, session_key: str, *,
+                                          head_commit: Optional[asyncio.Future] = None) -> None:
         """Background task that actually processes the message."""
         delivery_attempted = delivery_succeeded = False  # feeds the processing-complete hook
 
@@ -4463,7 +4483,17 @@ class BasePlatformAdapter(ABC):
         try:
             await self._run_processing_hook("on_processing_start", event)
             event._turn_marker_handoff = self.gateway_runner is not None  # it can release the marker
-            response = await self._message_handler(event)
+            if head_commit is not None:
+                from gateway.session_ingress import busy_commit
+                _commit_token = busy_commit.set(head_commit)
+                try:
+                    response = await self._message_handler(event)
+                finally:
+                    busy_commit.reset(_commit_token)
+                    if not head_commit.done():
+                        head_commit.set_result(None)
+            else:
+                response = await self._message_handler(event)
             # A muted diagnostic wake ran for the session; its reply is not presented. The
             # policy read binds the routed profile; delivery itself stays in the launch scope.
             with self._media_delivery_scope(event.source):
@@ -4558,6 +4588,8 @@ class BasePlatformAdapter(ABC):
             if isinstance(e, (SystemExit, KeyboardInterrupt)) and not isinstance(e, _outage):  # rest contained
                 raise
         finally:
+            if head_commit is not None and not head_commit.done():
+                head_commit.set_result(None)
             await self._release_turn_marker(event)
             event._turn_marker_handoff = False  # a later run of this object clears its own marker
             # Stop typing BEFORE the post-delivery callback: a stuck callback must not keep it alive.
