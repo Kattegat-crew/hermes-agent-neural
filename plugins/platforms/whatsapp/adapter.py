@@ -425,6 +425,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     _DEFAULT_BRIDGE_DIR = None  # resolved in __init__
     splits_long_messages = True  # send() chunks via truncate_message()
     serial_receive_loop = True  # the bridge poll loop awaits each media message before the next
+    _TEXT_BATCH_DEFAULT_DELAY_S: float = 4.0
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.WHATSAPP)
@@ -464,7 +465,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # Set by disconnect() before SIGTERMing so _check_managed_bridge_exit() can tell an intentional exit (-15/-2/0) from a crash.
         self._shutting_down = False
         # Text debounce batching: rapid bursts (forwards, paste-splits) would otherwise each trigger a separate agent turn.
-        # Telegram cadence and ceilings (#44883); ``0`` dispatches each message immediately.
+        # 4.0s quiet window groups short multi-bubble WhatsApp messages before starting a turn; ``0`` dispatches immediately.
         self._configure_text_batch_delays()
 
     def _bridge_url(self, path: str) -> str:
