@@ -127,7 +127,7 @@ def _load_fleet_pre_lector_route() -> dict[str, Any] | None:
             raw = policy_file.read(4097)
         if len(raw) > 4096:
             raise AuxiliaryTaskRouteConfigError("Fleet Pre-Lector route policy exceeds 4 KiB")
-        import yaml
+        import hermes_yaml as yaml
         document = yaml.safe_load(raw.decode("utf-8"))
     except AuxiliaryTaskRouteConfigError:
         raise
