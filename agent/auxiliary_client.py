@@ -4129,6 +4129,7 @@ def _failed_backend_skip(
 def _try_main_agent_model_fallback(
     failed_provider: str, task: str | None = None, reason: str = "error",
     failed_model: Optional[str] = None, failed_base_url: str = "", failure_scope: Any = None,
+    main_runtime: Optional[Dict[str, Any]] = None,
 ) -> tuple[Optional[Any], Optional[str], str]:
     """Last-resort fallback to the main agent provider + model after the configured chain is exhausted.
     ``failed_model`` scoping per ``_failed_backend_skip``; same-URL custom endpoints serve many models,
@@ -4159,7 +4160,9 @@ def _try_main_agent_model_fallback(
         _log_skip_unhealthy(main_provider, task, base_url=main_base_url, model=main_model)
         return None, None, ""
     try:
-        client, resolved_model = resolve_provider_client(provider=main_provider, model=main_model)
+        client, resolved_model = resolve_provider_client(
+            provider=main_provider, model=main_model, main_runtime=main_runtime,
+        )
     except Exception:
         client, resolved_model = None, None
     if client is None:
@@ -7666,16 +7669,16 @@ def _ladder_credential_rungs(
             # value. An unclaimed failure (e.g. a 500) re-raised out of ``_rung`` above
             # instead, since the provider-fallback rung only acts on ``aux_errors.fallback_label``.
     pool_provider = _failure_pool(route, first_err)[0]
+    # Rate-limit / concurrency 429 retry applies even on non-pool providers (e.g. custom NaN-Builders).
+    if first_err.verdict.should_rotate_credential and aux_errors.same_key_retry(first_err.verdict):
+        from agent.auxiliary_rate_limit_backoff import rate_limit_retry_rungs
+        resp, first_err = yield from rate_limit_retry_rungs(first_err, route, kwargs, accept)
+        if first_err is None:
+            return resp, None
     # Gate on the narrowed error: a connection failure from the retry above arrives here
     # unaccepted on purpose (a fresh key cannot fix an unreachable endpoint), so rotation
     # is skipped and ``first_err`` is handed to the provider-fallback chain as-is.
     if pool_provider and first_err.verdict.should_rotate_credential:
-        # No backoff retry for a payment/quota error: the same exhausted key stays refused.
-        if aux_errors.same_key_retry(first_err.verdict):
-            from agent.auxiliary_rate_limit_backoff import rate_limit_retry_rungs
-            resp, first_err = yield from rate_limit_retry_rungs(first_err, route, kwargs, accept)
-            if first_err is None:
-                return resp, None
         if _recover_failure_pool(route, first_err):
             logger.info("Auxiliary %s%s: recovered %s via credential-pool rotation after %s",
                         task or "call", tag, pool_provider, type(first_err.error).__name__)
@@ -7759,18 +7762,19 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     fb_client, fb_model, fb_label = _try_configured_fallback_chain(
         task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
         failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
-    if fb_client is None and is_auto:
+    if fb_client is None and (is_auto or (is_capacity_error and not explicit_auth_with_task_chain)):
         fb_client, fb_model, fb_label = _try_main_fallback_chain(
             task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
             failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
-        if fb_client is None:
-            fb_client, fb_model, fb_label = _try_payment_fallback(
-                resolved_provider, task, reason=reason, failed_base_url=route.base_info,
-                failure_scope=_chain_failure_scope, main_runtime=route.main_runtime)
+    if fb_client is None and is_auto:
+        fb_client, fb_model, fb_label = _try_payment_fallback(
+            resolved_provider, task, reason=reason, failed_base_url=route.base_info,
+            failure_scope=_chain_failure_scope, main_runtime=route.main_runtime)
     elif fb_client is None and not explicit_auth_with_task_chain:
         fb_client, fb_model, fb_label = _try_main_agent_model_fallback(
             resolved_provider, task, reason=reason, failed_model=_chain_failed_model,
-            failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
+            failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
+            main_runtime=route.main_runtime)
     # Ordered walk: a candidate that returns None was quarantined (dead credential or a capacity error such as
     # a quota 429), so re-walking the CONFIGURED chains first lands on the next entry, then discovery where the
     # selection policy allows it (#106367). The selectors pass over tried lanes, so an entry whose refresh moved

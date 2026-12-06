@@ -958,7 +958,8 @@ def _collect_pre_llm_call_context(
                 _piece = r
             else:
                 continue
-            if _spill_if_oversized is not None:
+            _no_spill = isinstance(r, dict) and r.get("no_spill") is True
+            if _spill_if_oversized is not None and not _no_spill:
                 try:
                     _piece = _spill_if_oversized(
                         _piece, session_id=agent.session_id, source="plugin hook",
