@@ -7694,21 +7694,27 @@ def _ladder_credential_rungs(
 
 def _next_fallback_after_quarantine(
     task: Optional[str], resolved_provider: str, is_auto: bool, route: _LadderRoute,
-    failed_model: Optional[str], failure_scope: Any, *, task_chain_only: bool = False, skip_lanes=(),
+    failed_model: Optional[str], failure_scope: Any, *, task_chain_only: bool = False,
+    is_capacity_error: bool = False, skip_lanes=(),
 ) -> tuple[Optional[Any], Optional[str], str]:
     """Next candidate after a fallback entry was quarantined mid-request (dead credential or a
-    capacity error): remaining configured entries (task chain, then main chain on auto) before the
-    discovery chain, past this walk's ``skip_lanes``. ``task_chain_only`` (explicit-provider auth error)
-    stops at the task chain — the user never opted that task into discovery or the main model."""
+    capacity error): remaining configured entries (task chain, then main chain on auto/capacity)
+    before discovery / main-agent fallback, past this walk's ``skip_lanes``."""
     walk = dict(reason="fallback candidate unavailable", failed_base_url=route.base_info,
                 failure_scope=failure_scope, skip_lanes=skip_lanes)
     fb = _try_configured_fallback_chain(task, resolved_provider or "auto", failed_model=failed_model, **walk)
     if task_chain_only:
         return fb
-    if fb[0] is None and is_auto:
+    if fb[0] is None and (is_auto or is_capacity_error):
         fb = _try_main_fallback_chain(task, resolved_provider or "auto", failed_model=failed_model, **walk)
-    if fb[0] is None:
+    if fb[0] is None and is_auto:
         fb = _try_payment_fallback(resolved_provider, task, main_runtime=route.main_runtime, **walk)
+    elif fb[0] is None:
+        fb = _try_main_agent_model_fallback(
+            resolved_provider, task, reason="fallback candidate unavailable",
+            failed_model=failed_model, failed_base_url=route.base_info,
+            failure_scope=failure_scope, main_runtime=route.main_runtime,
+        )
     return fb
 
 
@@ -7796,7 +7802,8 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
             return fb_resp
         fb_client, fb_model, fb_label = _next_fallback_after_quarantine(
             task, resolved_provider, is_auto, route, _chain_failed_model, _chain_failure_scope,
-            task_chain_only=explicit_auth_with_task_chain, skip_lanes=tried_lanes)
+            task_chain_only=explicit_auth_with_task_chain, is_capacity_error=is_capacity_error,
+            skip_lanes=tried_lanes)
     # All fallback layers exhausted: one user-visible warning (#26882), then the caller re-raises.
     logger.warning("Auxiliary %s%s: %s on %s and all fallbacks exhausted "
                    "(fallback_chain + main agent model). Raising the primary error.",

@@ -117,3 +117,47 @@ def test_ladder_provider_fallback_tries_main_fallback_chain_on_capacity_error(mo
     assert step.kind == "fallback"
     assert step.args[1] == "deepseek-v4.1-flash"
     assert step.args[2] == "OpenCode-Go"
+
+
+def test_next_fallback_after_quarantine_falls_back_to_main_agent_with_runtime(monkeypatch):
+    seen = {}
+    main_client = MagicMock()
+
+    monkeypatch.setattr(auxiliary_client, "_try_configured_fallback_chain", lambda *_a, **_kw: (None, None, ""))
+    monkeypatch.setattr(auxiliary_client, "_try_main_fallback_chain", lambda *_a, **_kw: (None, None, ""))
+    monkeypatch.setattr(
+        auxiliary_client,
+        "_try_payment_fallback",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("payment fallback must not run when not is_auto")),
+    )
+
+    def fake_main_agent(provider, task, **kw):
+        seen["provider"] = provider
+        seen["main_runtime"] = kw.get("main_runtime")
+        return main_client, "deepseek-v4-flash", "main-agent(custom)"
+
+    monkeypatch.setattr(auxiliary_client, "_try_main_agent_model_fallback", fake_main_agent)
+    rt = {"base_url": "https://api.nan.builders/v1", "api_key": "sk-test"}
+    route = auxiliary_client._LadderRoute(
+        client=MagicMock(),
+        task="compression",
+        tag="",
+        async_mode=False,
+        base_info="https://api.nan.builders/v1",
+        resolved_provider="custom",
+        resolved_model="glm5.3-flash",
+        resolved_base_url="https://api.nan.builders/v1",
+        resolved_api_key="sk-test",
+        resolved_api_mode=None,
+        final_model="glm5.3-flash",
+        main_runtime=rt,
+        route_info={},
+        timeout=30.0,
+    )
+    fb_client, fb_model, fb_label = auxiliary_client._next_fallback_after_quarantine(
+        "compression", "custom", False, route, "glm5.3-flash", None, is_capacity_error=True
+    )
+    assert fb_client is main_client
+    assert fb_model == "deepseek-v4-flash"
+    assert fb_label == "main-agent(custom)"
+    assert seen["main_runtime"] == rt
