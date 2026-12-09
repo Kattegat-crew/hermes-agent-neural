@@ -3171,8 +3171,8 @@ class GatewayRunner(
         return self._delivery_adapter_for(source)
 
     # Class-level defaults so partial construction in tests doesn't blow up on attribute access.
-    _busy_input_mode: str = "interrupt"
-    _busy_text_mode: str = "interrupt"
+    _busy_input_mode: str = "queue"
+    _busy_text_mode: str = "queue"
     _restart_drain_timeout: float = DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT
     _restart_after_turn_timeout: float = DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT
     _cron_drain_timeout: float = DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT
@@ -3938,6 +3938,7 @@ class GatewayRunner(
             if isinstance(owner, tuple):
                 adapter_profile = owner[1]
         from gateway.profile_routing import ProfileRouteRejected, match_profile_route
+        from hermes_cli.profiles import get_profile_dir, profile_exists, profile_is_standalone
         try:
             matched = match_profile_route(
                 routes, platform=source.platform.value, guild_id=getattr(source, "guild_id", None),
@@ -3957,7 +3958,10 @@ class GatewayRunner(
                     "Rejecting profile route %r because the served-profile set could not be resolved",
                     matched.name, exc_info=True)
                 raise ProfileRouteRejected(matched.name) from exc
-            if matched.profile not in served:
+            if matched.profile not in served and not (
+                adapter_profile is None and source.platform.value in {"whatsapp", "whatsapp_cloud"}
+                and profile_exists(matched.profile) and profile_is_standalone(get_profile_dir(matched.profile))
+            ):
                 logger.warning(
                     "Rejecting profile route %r: target profile %r is not served",
                     matched.name, matched.profile)
