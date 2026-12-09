@@ -1812,6 +1812,12 @@ def route_classified_error(
     from agent.conversation_compression import conversation_history_after_compression
     from agent.conversation_loop import _arm_fallback_restart, _ra
     from agent.model_metadata import estimate_request_tokens_rough
+    from agent.route_failover import record_definitive_budget_exclusion
+    from agent.route_trace import trace_route_attempt
+
+    _pool_recorded = record_definitive_budget_exclusion(classified)
+    trace_route_attempt(classified, agent=agent, retry_count=retry_count,
+                        pool_recorded=_pool_recorded)
 
     _provider_overflow_recovery_pending = False
     is_rate_limited = False

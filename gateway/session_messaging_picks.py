@@ -77,8 +77,14 @@ async def apply_chat_pick(authority, ref, owner, live, params, *, principal_id):
     mount's revision, so a retry of an older pick refuses ``revision_conflict``."""
     from gateway.session_persistence import authority_persistence
     from persistence.authority.runtime import ChatPickParams, SessionRuntimeState, chat_pick_key, parse_mutation
+    from persistence.core.errors import AuthorityRefusal
     operation, payload = params['operation'], params['payload']
     parse_mutation(operation, payload)
+    if operation == 'model' and getattr(authority.runner, '_agent_route_policy', None) is not None:
+        raise AuthorityRefusal(
+            'catalog_route_selection_required',
+            detail='Use /model catalog or /model route:<catalog-ref> in the chat.',
+        )
     pick = ChatPickParams(request_id=params['request_id'], operation=operation, payload=payload,
                           expected_revision=params['expected_revision'],
                           expected_generation=params.get('expected_generation'))
