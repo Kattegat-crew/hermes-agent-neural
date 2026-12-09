@@ -178,6 +178,15 @@ def parse_profile_routes(raw: Optional[list[dict[str, Any]]]) -> list[ProfileRou
     return routes
 
 
+def unambiguous_route_target(matches: list[ProfileRoute]) -> Optional[str]:
+    """The one profile the most specific tier of *matches* names, or ``None`` when ambiguous."""
+    if not matches:
+        return None
+    rank = max(route.specificity for route in matches)
+    targets = {route.profile for route in matches if route.specificity == rank}
+    return targets.pop() if len(targets) == 1 else None
+
+
 def match_profile_route(
     routes: list[ProfileRoute], platform: str, guild_id: Optional[str] = None, chat_id: Optional[str] = None,
     thread_id: Optional[str] = None, parent_chat_id: Optional[str] = None,

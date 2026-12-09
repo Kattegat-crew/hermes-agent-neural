@@ -1466,6 +1466,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             @self._client.event
             async def on_ready():
                 logger.info("[%s] Connected as %s", adapter_self.name, adapter_self._client.user)
+                if discord and adapter_self._client is not None:
+                    try:
+                        await adapter_self._client.change_presence(status=discord.Status.online)
+                    except Exception as e:
+                        logger.debug("[%s] Failed to set presence on ready: %s", adapter_self.name, e)
                 await adapter_self._resolve_allowed_usernames()
                 adapter_self._ready_event.set()
                 if adapter_self._post_connect_task and not adapter_self._post_connect_task.done():
@@ -1864,7 +1869,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         await self._emit_platform_event("thread_created", lambda: self._thread_event_parts(thread, _extra))
 
     async def _on_platform_thread_update(self, before, after) -> None:
-        """Normalize ``on_thread_update`` renames into ``thread_renamed``; non-rename updates are dropped."""
+        """Normalize ``on_thread_update``: renames fire ``thread_renamed`` and
+        applied-tag deltas fire ``thread_tags_changed``; every other update drops."""
         def _build():
             old_name = getattr(before, "name", None)
             new_name = getattr(after, "name", None)
@@ -1875,6 +1881,28 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 "new_name": new_name[:256],
             })
         await self._emit_platform_event("thread_renamed", _build)
+
+        def _build_tags():
+            old_tags = self._thread_tag_ids(before)
+            new_tags = self._thread_tag_ids(after)
+            if old_tags == new_tags:
+                return None
+            logger.debug("[%s] thread %s tags %s -> %s", self.name,
+                         getattr(after, "id", "?"), old_tags, new_tags)
+            return self._thread_event_parts(after, lambda _t, _o: {
+                "old_tags": old_tags,
+                "new_tags": new_tags,
+            })
+
+        await self._emit_platform_event("thread_tags_changed", _build_tags)
+
+    @staticmethod
+    def _thread_tag_ids(thread) -> list[str]:
+        """Applied-tag ids as plain strings."""
+        ids = []
+        for tag in (getattr(thread, "applied_tags", None) or []):
+            ids.append(str(getattr(tag, "id", tag))[:128])
+        return ids
 
     async def _cancel_bot_task(self, timeout: float = 2.0) -> None:
         """Cancel the client.start() task, bounded below the gateway's 5s disconnect budget so

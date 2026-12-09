@@ -1262,6 +1262,45 @@ app.post('/read', async (req, res) => {
   }
 });
 
+// Delete a message (revoke for everyone)
+app.post('/delete', async (req, res) => {
+  if (!sock || connectionState !== 'connected') {
+    return res.status(503).json({ error: 'Not connected to WhatsApp' });
+  }
+
+  const { chatId, messageId } = req.body;
+  if (!chatId || !messageId) {
+    return res.status(400).json({ error: 'chatId and messageId are required' });
+  }
+
+  try {
+    const key = { id: messageId, fromMe: true, remoteJid: chatId };
+    await sendWithTimeout(chatId, { delete: key });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Update the account profile name (server-side; what contacts without a saved contact see).
+app.post('/profile-name', async (req, res) => {
+  if (!sock || connectionState !== 'connected') {
+    return res.status(503).json({ error: 'Not connected' });
+  }
+
+  const name = String(req.body?.name ?? '').trim();
+  if (!name) return res.status(400).json({ error: 'name required' });
+  if (name.length > 25) return res.status(400).json({ error: 'name too long (max 25 chars)' });
+
+  try {
+    await sock.updateProfileName(name);
+    return res.json({ success: true, name });
+  } catch (err) {
+    console.warn('[bridge] failed to update profile name:', err?.message || err);
+    return res.status(500).json({ error: err?.message || 'update failed' });
+  }
+});
+
 // Chat info
 app.get('/chat/:id', async (req, res) => {
   const chatId = req.params.id;
