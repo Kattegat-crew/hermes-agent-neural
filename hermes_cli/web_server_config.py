@@ -660,7 +660,8 @@ def _prepare_main_assignment(cfg: dict, provider: str, model: str, base_url: str
 
 
 def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: str, api_key: str,
-                                prepared: "Optional[tuple[str, ModelSwitchResult]]" = None) -> dict:
+                                prepared: "Optional[tuple[str, ModelSwitchResult]]" = None,
+                                force_global: bool = False) -> dict:
     from hermes_cli.config import save_config
     from hermes_cli.free_tier_bootstrap import reconcile_record
     from hermes_cli.model_assignment import (
@@ -672,6 +673,10 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
     base_url, result = prepared or _prepare_main_assignment(cfg, provider, model, base_url, api_key)
     provider, model = result.target_provider, result.new_model
     provider_entry = _provider_entry(cfg, provider)
+    existing_model_cfg = cfg.get("model", {}) if isinstance(cfg.get("model"), dict) else {}
+    lock_default = bool(existing_model_cfg.get("lock_default_in_config", False)) and not force_global
+    locked_default_model = str(existing_model_cfg.get("default") or "").strip()
+    locked_default_provider = str(existing_model_cfg.get("provider") or "").strip()
     # Snapshot BEFORE the new assignment overwrites cfg["model"]: this is the state the user
     # (CLI setup, a prior dashboard save) already had on disk, and it decides whether the
     # endpoint is genuinely NEW (register a named custom_providers row) or already known
@@ -699,32 +704,31 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
     alias_credential = alias_credential_on_disk(None, result)
     alias_owned = bool(alias_credential) and all(model_cfg.get(k) == v for k, v in alias_credential.items())
     if not alias_owned and not (explicit_endpoint and entry_points_elsewhere(provider_entry, base_url)):
-        # A submitted endpoint carries its own key (or none); a ``providers.custom`` block for
-        # ANOTHER host shares the selector's name, and hydrating from it would pair the new URL with
-        # that host's key. A block for the same host (its ``key_env``) still supplies the credential.
         _resolve_assignment_credentials(model_cfg, provider, provider_entry)
+    if lock_default and locked_default_model:
+        model_cfg["default"] = locked_default_model
+        if locked_default_provider:
+            model_cfg["provider"] = locked_default_provider
+        model_cfg["lock_default_in_config"] = True
     cfg["model"] = model_cfg
     if shared_envs and stored_key != api_key:
-        # This endpoint's rows (and the key_env just copied from one) leave the variable it shares
-        # with another endpoint for the one holding the submitted key.
         from hermes_cli.config_secret_refs import repoint_endpoint_key_env
         for shared_env in shared_envs:
             repoint_endpoint_key_env(cfg, result.base_url, shared_env, env_name)
 
     new_provider = provider.strip().lower()
-    gateway_tools = _apply_nous_gateway_defaults(cfg) if new_provider == "nous" else []
-    # One route: a model.* key locked by the time the save runs (even after the preflight guard
-    # above, or on its CAS retry) refuses the whole save instead of being omitted from it.
-    with refusing_locked_omissions("model"):
-        save_config(cfg)
-    if new_provider in BARE_CUSTOM_SELECTORS and base_url and not endpoint_already_known:
+    gateway_tools = _apply_nous_gateway_defaults(cfg) if new_provider == "nous" and not lock_default else []
+    if not lock_default:
+        with refusing_locked_omissions("model"):
+            save_config(cfg)
+    if new_provider in BARE_CUSTOM_SELECTORS and base_url and not endpoint_already_known and not lock_default:
         _register_custom_endpoint(base_url, stored_key, model)
-    # The serve process's boot record may still say "nothing configured"; the chat gates on it.
     reconcile_record()
 
     return {
         "ok": True,
         "scope": "main",
+        "session_only": lock_default,
         "provider": provider,
         "model": model,
         "base_url": model_cfg.get("base_url", ""),
