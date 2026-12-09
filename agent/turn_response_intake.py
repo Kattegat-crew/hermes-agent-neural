@@ -189,6 +189,14 @@ def normalize_model_response(
     if assistant_message.content is not None and not isinstance(assistant_message.content, str):
         assistant_message.content = _coerce_content_text(assistant_message.content)
 
+    from agent.dsml_guard import recover_leaked_tool_calls
+
+    if recover_leaked_tool_calls(agent, assistant_message):
+        finish_reason = assistant_message.finish_reason
+        agent._buffer_vprint(
+            f"{agent.log_prefix}🛡️ HERMES-DSML-GUARD: leaked DSML call recovered from text — executing in-turn"
+        )
+
     # Agent-as-provider projection: splice the provider-agent's own tool work in as
     # call/result rows before this turn's assistant message; no-op for ordinary providers.
     splice_provider_projection(agent, response, messages)

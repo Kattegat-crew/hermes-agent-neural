@@ -13,12 +13,87 @@ from session_rules.turns import (
     _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
 )
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
+from agent.dsml_guard import _LEAK_START_RE
 
 # Model-only compaction frames a reply must never open with: the handoff and the merged carrier's header.
 ECHOED_FRAMES = (_HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER)
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
+
+_DSML_PIPES = "|｜"
+_DSML_KEYWORDS = ("invoke", "calls", "tool_calls", "toolcalls", "inv")
+_DSML_STREAM_HOLD_MAX = 4096
+
+
+def _consume_marker_word(rest: str, word: str) -> tuple[str | None, str]:
+    """Advance over ``word`` at the head of ``rest``: ('ok', remainder), ('partial', ''), or (None, '')."""
+    if rest.startswith(word):
+        return "ok", rest[len(word):]
+    if word.startswith(rest):
+        return "partial", ""
+    return None, ""
+
+
+def _dsml_marker_state(text: str) -> str | None:
+    """Classify a response opening against the guard's leak grammar."""
+    s = text
+    i = 0
+    while i < len(s) and s[i].isspace():
+        i += 1
+    if i == len(s):
+        return "partial" if s else None
+    if s[i] != "<":
+        return None
+    i += 1
+    while i < len(s) and s[i].isspace():
+        i += 1
+    if s[i:] and s[i] not in _DSML_PIPES:
+        state, rest = _consume_marker_word(s[i:], "toolcalls")
+        if state == "partial":
+            return "partial"
+        if state is None:
+            return None
+        rest = rest.lstrip()
+        if not rest:
+            return "partial"
+        return "complete" if rest.startswith(">") else None
+    pipes = 0
+    while i < len(s) and s[i] in _DSML_PIPES:
+        pipes += 1
+        i += 1
+        if pipes == 2:
+            break
+    if i < len(s) and s[i] in _DSML_PIPES:
+        return None
+    while i < len(s) and s[i].isspace():
+        i += 1
+    state, rest = _consume_marker_word(s[i:], "DSML")
+    if state != "ok":
+        return state
+    i = 0
+    while i < len(rest) and rest[i].isspace():
+        i += 1
+    pipes = 0
+    while i < len(rest) and rest[i] in _DSML_PIPES:
+        pipes += 1
+        i += 1
+        if pipes == 2:
+            break
+    if i < len(rest) and rest[i] in _DSML_PIPES:
+        return None
+    if pipes == 0:
+        return "partial" if i == len(rest) else None
+    while i < len(rest) and rest[i].isspace():
+        i += 1
+    rest = rest[i:]
+    if not rest:
+        return "partial"
+    for word in _DSML_KEYWORDS:
+        state, _ = _consume_marker_word(rest, word)
+        if state in ("ok", "partial"):
+            return "complete" if state == "ok" else "partial"
+    return None
 
 
 def withhold_held_row(agent: Any, assistant_msg: dict[str, Any]) -> dict[str, Any]:
@@ -146,13 +221,98 @@ class StreamDeliveryMixin:
         except Exception:
             return False
 
-    def _deliver_to_stream_callbacks(self, text: str) -> bool:
+    def _deliver_to_stream_callbacks(self, text: str | None) -> bool:
         """Send ``text`` to the display + TTS delta callbacks; True if at least one accepted it.
-        Nothing leaves while a ``hold_stream`` plugin holds this turn's reply (``_hold_stream``)."""
+        Nothing leaves while a ``hold_stream`` plugin holds this turn's reply (``_hold_stream``),
+        and a response that opens like DSML markup is withheld by the prefix buffer."""
         if getattr(self, "_hold_stream", False):
             return False
+        if isinstance(text, str):
+            text = self._buffer_dsml_stream_prefix(text)
+            if not text:
+                return False
+        return self._emit_stream_text(text)
+
+    def _emit_stream_text(self, text: str | None) -> bool:
+        """Hand ``text`` straight to the display + TTS delta callbacks (no prefix buffering)."""
         results = [self._call_quietly(cb, text) for cb in (self.stream_delta_callback, self._stream_callback)]
         return any(results)
+
+    def _release_stream_text(self, text: str, *, display_only: bool = False, record: bool = True) -> bool:
+        """Emit text that was withheld by the DSML buffer."""
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_release_stream_text")
+            return False
+        if display_only:
+            delivered = bool(self._call_quietly(getattr(self, "stream_delta_callback", None), text))
+        else:
+            delivered = self._emit_stream_text(text)
+        self._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
+        if delivered and record:
+            self._record_streamed_assistant_text(text)
+        return delivered
+
+    def _buffer_dsml_stream_prefix(self, text: str, *, display_only: bool = False) -> str:
+        """Withhold a response that opens like DSML markup; return what may be emitted now."""
+        if not isinstance(text, str) or not text:
+            return text
+        if getattr(self, "_hold_stream", False):
+            return ""
+        if getattr(self, "_dsml_stream_passthrough", False):
+            return text
+        held = getattr(self, "_dsml_stream_buffer", "")
+        buffer = held + text
+        state = _dsml_marker_state(buffer)
+        if state == "complete" or (state == "partial" and len(buffer) <= _DSML_STREAM_HOLD_MAX):
+            self._dsml_stream_buffer = buffer
+            self._dsml_stream_display_only = display_only or bool(
+                getattr(self, "_dsml_stream_display_only", False) and held
+            )
+            return ""
+        self._dsml_stream_buffer = ""
+        self._dsml_stream_display_only = False
+        if state == "partial":
+            self._note_dsml_stream_held("released by cap", buffer)
+            return buffer
+        self._dsml_stream_passthrough = True
+        if held:
+            logger.debug("HERMES-DSML-GUARD: benign stream prefix released (prefix=%r)", held)
+        return buffer
+
+    def _note_dsml_stream_held(self, why: str, buffer: str) -> None:
+        self._dsml_stream_held = int(getattr(self, "_dsml_stream_held", 0) or 0) + 1
+        logger.info(
+            "HERMES-DSML-GUARD: stream buffered (%s, prefix=%r, bytes=%d, model=%s, provider=%s, total holds=%d)",
+            why, buffer[:24], len(buffer.encode("utf-8", "replace")),
+            getattr(self, "model", "") or "", getattr(self, "provider", "") or "",
+            self._dsml_stream_held,
+        )
+
+    def _close_dsml_stream_buffer(self) -> None:
+        """Response boundary: drop a leaked block, release a harmless partial opening."""
+        buffer = getattr(self, "_dsml_stream_buffer", "")
+        display_only = bool(getattr(self, "_dsml_stream_display_only", False))
+        self._dsml_stream_buffer = ""
+        self._dsml_stream_display_only = False
+        self._dsml_stream_passthrough = False
+        if not buffer:
+            return
+        if _LEAK_START_RE.match(buffer.lstrip()):
+            self._note_dsml_stream_held("discarded at close", buffer)
+            self._stream_needs_break = False
+            return
+        if getattr(self, "_hold_stream", False):
+            return
+        if getattr(self, "_stream_needs_break", False) and buffer.strip():
+            self._stream_needs_break = False
+            buffer = "\n\n" + buffer
+        self._release_stream_text(buffer, display_only=display_only)
+
+    def _reset_dsml_stream_state(self) -> None:
+        """Clear the per-response prefix-buffer state at the top of a turn."""
+        self._dsml_stream_buffer = ""
+        self._dsml_stream_passthrough = False
+        self._dsml_stream_display_only = False
 
     def _enqueue_stream_hook(self, event: str, *, label: str | None = None, **fields: Any) -> None:
         """Best-effort plugin stream hook enqueue; never raises into the stream path."""
@@ -202,6 +362,7 @@ class StreamDeliveryMixin:
         # the display as that response's interim message instead.
         if (hold := _handoff_hold(self)) is not None:
             hold.reset()
+        self._close_dsml_stream_buffer()
         self._current_streamed_assistant_text = ""
 
     @property
@@ -425,42 +586,34 @@ class StreamDeliveryMixin:
         self._enqueue_stream_hook("on_stream_start")
 
     def _emit_stream_end(self, *, final_text: str, finished: bool, error: str | None) -> None:
+        self._close_dsml_stream_buffer()
         self._enqueue_stream_hook("on_stream_end", final_text=final_text, finished=finished, error=error)
 
     def _fire_stream_delta(self, text: str) -> None:
         """Fire all registered stream delta callbacks (display + TTS)."""
-        # A superseded stream must not interleave its tokens alongside the retry that replaced it.
         if self._stream_writer_superseded():
-            # See #65991.
             self._note_dropped_stream_writer("_fire_stream_delta")
             return
-        # One paragraph break before the first text delta after a tool iteration, without
-        # stacking blank lines across back-to-back tool iterations.
-        prepended_break = bool(getattr(self, "_stream_needs_break", False) and text and text.strip())
-        if prepended_break:
-            self._stream_needs_break = False
-            text = "\n\n" + text
+        wants_break = bool(getattr(self, "_stream_needs_break", False) and text and text.strip())
         if isinstance(text, str):
-            # Stateful scrubbers: per-delta regex stripping destroyed downstream state machines when a
-            # tag was split across deltas; memory-context spans split across chunks must not leak to
-            # the UI. Legacy callers lack the scrubber attributes and get the whole-string fallbacks.
             think_scrubber = getattr(self, "_stream_think_scrubber", None)
-            # See #5719.
             scrubber = getattr(self, "_stream_context_scrubber", None)
             text = think_scrubber.feed(text) if think_scrubber is not None else self._strip_think_blocks(text)
-            # Providers that inline reasoning (MiniMax-M3 <think>…</think>) send no reasoning delta, so the
-            # live reasoning pane would stay empty; forward what the scrubber stripped instead (#89647).
             hidden = think_scrubber.last_hidden if think_scrubber is not None else ""
             if hidden and not getattr(self, "_native_reasoning_streamed", False):
                 self._fire_reasoning_delta(hidden, inline=True)
             text = _feed_handoff_hold(self, scrubber.feed(text) if scrubber is not None else sanitize_context(text))
-            # Only strip leading newlines on the first delta — mid-stream "\n" is legitimate markdown.
-            # Check the parts list, not the joined property (joining per token copies the whole reply).
-            if not prepended_break and not getattr(self, "_streamed_assistant_text_parts", None):
+            if not wants_break and not getattr(self, "_streamed_assistant_text_parts", None):
                 text = text.lstrip("\n")
         if not text:
             return
-        delivered = self._deliver_to_stream_callbacks(text)
+        text = self._buffer_dsml_stream_prefix(text)
+        if not text:
+            return
+        if wants_break:
+            self._stream_needs_break = False
+            text = "\n\n" + text
+        delivered = self._emit_stream_text(text)
         self._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
         if delivered:
             self._record_streamed_assistant_text(text)

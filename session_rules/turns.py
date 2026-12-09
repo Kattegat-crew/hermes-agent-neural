@@ -1302,6 +1302,7 @@ _EPHEMERAL_SCAFFOLDING_FLAGS = (
     "_pre_verify_synthetic",
     "_kanban_stop_synthetic",  # kanban worker stop-guard
     "_dropped_toolcall_nudge",  # internal retry instruction; must not replay as user context
+    "_dsml_guard_nudge",  # DSML re-emit nudge; must not replay or persist
 )
 
 _IMAGE_PART_TYPES = {"image", "image_url", "input_image"}
