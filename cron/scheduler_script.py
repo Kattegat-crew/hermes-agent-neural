@@ -33,6 +33,17 @@ if TYPE_CHECKING:
 # Log-record parity with the origin module.
 logger = logging.getLogger("cron.scheduler")
 
+# HERMES-SIGTERM-AUDIT: pids signalled by the runner.
+_PIDS_SENALADOS: set[int] = set()
+_PIDS_SENALADOS_MAX = 4096
+
+
+def _registrar_pid_senalado(pid: int) -> None:
+    """Record a signalled pid with bounded memory."""
+    if len(_PIDS_SENALADOS) >= _PIDS_SENALADOS_MAX:
+        _PIDS_SENALADOS.clear()
+    _PIDS_SENALADOS.add(int(pid))
+
 
 def _positive_int(raw) -> Optional[int]:
     """``int(float(raw))`` when > 0, else None; raises on unparsable input."""
@@ -249,9 +260,21 @@ def _terminate_cron_script_process(proc: subprocess.Popen) -> None:
 def _terminate_process_group(proc: subprocess.Popen) -> None:
     """POSIX: TERM the script's process group, then KILL if ANY member survived (a survivor holds
     the pipe write ends open and the caller's communicate() would block on EOF forever)."""
+    # HERMES-KILLGUARD: guard against recycled group leader PID.
+    try:
+        from agent import killguard as _kg
+    except Exception:
+        _kg = None
     try:
         process_group = os.getpgid(proc.pid)
-        os.killpg(process_group, signal.SIGTERM)  # windows-footgun: ok — POSIX-only branch
+        if _kg is not None:
+            stamp = _kg.proc_starttime(process_group)
+            _kg.log_signal("cron.scheduler_script._terminate_process_group", proc.pid, process_group, stamp)
+            if not _kg.safe_killpg(process_group, signal.SIGTERM, expected_starttime=stamp,
+                                   site="cron.scheduler_script._terminate_process_group"):
+                return
+        else:
+            os.killpg(process_group, signal.SIGTERM)  # windows-footgun: ok — POSIX-only branch
     except (ProcessLookupError, PermissionError, OSError):
         return
     with contextlib.suppress(subprocess.TimeoutExpired):
@@ -261,7 +284,12 @@ def _terminate_process_group(proc: subprocess.Popen) -> None:
     except (ProcessLookupError, OSError):
         return
     with contextlib.suppress((ProcessLookupError, PermissionError, OSError)):
-        os.killpg(process_group, getattr(signal, "SIGKILL", signal.SIGTERM))
+        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+        if _kg is not None:
+            _kg.safe_killpg(process_group, sigkill, expected_starttime=_kg.proc_starttime(process_group),
+                            site="cron.scheduler_script._terminate_process_group.kill")
+        else:
+            os.killpg(process_group, sigkill)
 
 
 def _terminate_cron_script_tree(proc: subprocess.Popen) -> None:
