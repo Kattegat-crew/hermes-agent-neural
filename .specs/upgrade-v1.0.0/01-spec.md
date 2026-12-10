@@ -8,10 +8,10 @@
 ---
 
 ## 1. Objective
-Upgrade the DEV Hermes Agent core engine from `v0.23.1` (`prod-stable`) to upstream stable `v1.0.0` ("Olympus") via a clean, ordered replay in an isolated worktree, preserving all active Kattegat-crew customizations, migrating incompatible runtime plugins/bridge/config surfaces in `/opt/hermes-agent-data`, and validating all channels before DEV cutover.
+Upgrade the DEV Hermes Agent core engine from `v0.23.1` (`prod-stable`) to upstream stable `v1.0.0` ("Olympus") via a clean, ordered replay in an isolated worktree, preserving all active NeuralCrew-Labs customizations, migrating incompatible runtime plugins/bridge/config surfaces in `/opt/hermes-agent-data`, and validating all channels before DEV cutover.
 
 ## 2. In-Scope
-1. Replay and adapt all active Kattegat-crew core patches (`agent-channel-model-routing`, Pre-Lector `no_spill`, `HERMES-DSML-GUARD` + `dsml-stream-buffer`, KV-Cache / `semantic_triage`, `lock_default_in_config` & scrubbing, ephemeral progress / Telegram `_edit_flood_state` / Discord `thread_tags_changed`, WhatsApp `busy-queue-head-order` + `wa-route-tie` + bridge merge with `bridge_auth.js`, `session-routing-fast-save` / `shutdown_forensics`, cron `killguard` / failed-turn boundary / ack forensics, `mcp-idle-lifecycle`, `buzon-push-webhook`, `skill_utils`, `locales/es.yaml`).
+1. Replay and adapt all active NeuralCrew-Labs core patches (`agent-channel-model-routing`, Pre-Lector `no_spill`, `HERMES-DSML-GUARD` + `dsml-stream-buffer`, KV-Cache / `semantic_triage`, `lock_default_in_config` & scrubbing, ephemeral progress / Telegram `_edit_flood_state` / Discord `thread_tags_changed`, WhatsApp `busy-queue-head-order` + `wa-route-tie` + bridge merge with `bridge_auth.js`, `session-routing-fast-save` / `shutdown_forensics`, cron `killguard` / failed-turn boundary / ack forensics, `mcp-idle-lifecycle`, `buzon-push-webhook`, `skill_utils`, `locales/es.yaml`).
 2. Drop upstream-superseded core patches (`tools/mcp_tool_transport.py`, `plugins/observability/langfuse/__init__.py`).
 3. Compatibility fixes in `/opt/hermes-agent-data`:
    - `plugins/hermes-session-reset-policy/__init__.py:314` (`tools.async_delegation` → `agent.subagents.background`).
