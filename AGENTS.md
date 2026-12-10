@@ -1,6 +1,6 @@
 # Hermes Agent - Development Guide
 
-> **NCL SDD Mandate (Mandatory Pre-Flight):** Before non-trivial edits, read `PROJECT_MEMORY.md`, `ARCHITECTURE.md`, `.agents/rules/01-sdd-workflow.md`..`04-memory-and-reuse.md`, `.atl/skill-registry.md`, and active `.specs/` (`01-spec.md` -> `02-design.md` -> `03-tasks.md` -> Phase 4). Use `.skills/` (15 repo skills) — NEVER bulk-load `skills/`. Runtime state, profiles, and user plugins (e.g. Pre-Lector Cognitivo) live in `/opt/hermes-agent-data/`.
+> **NCL SDD Mandate (Mandatory Pre-Flight):** Before non-trivial edits, read `/opt/hermes-agent-data/PROJECT_MEMORY.md`, `/opt/hermes-agent-data/ARCHITECTURE.md`, `/opt/hermes-agent-data/.agents/rules/01-sdd-workflow.md`..`04-memory-and-reuse.md`, `/opt/hermes-agent-data/.atl/skill-registry.md`, and active `.specs/` (`01-spec.md` -> `02-design.md` -> `03-tasks.md` -> Phase 4). Use `/opt/hermes-agent-data/.skills/` (or `.skills/` when present) — NEVER bulk-load `skills/`. Runtime state, profiles, and user plugins (e.g. Pre-Lector Cognitivo) live in `/opt/hermes-agent-data/`.
 
 This root file is a hub: what applies everywhere, then a routing table. Each area's `AGENTS.md`
 loads automatically when you work in that directory; read it before editing there.

@@ -61,6 +61,67 @@ export function getContextInfo(messageContent) {
   return {};
 }
 
+export const INBOUND_DEDUPE_TTL_MS = 5 * 60 * 1000;
+export const INBOUND_DEDUPE_MAX_ENTRIES = 2000;
+
+export function createInboundDedupeCache({
+  ttlMs = INBOUND_DEDUPE_TTL_MS,
+  maxEntries = INBOUND_DEDUPE_MAX_ENTRIES,
+  nowFn = Date.now,
+} = {}) {
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+    throw new RangeError('createInboundDedupeCache: ttlMs must be a positive number');
+  }
+  if (!Number.isInteger(maxEntries) || maxEntries < 1) {
+    throw new RangeError('createInboundDedupeCache: maxEntries must be a positive integer');
+  }
+  const seen = new Map();
+
+  function pruneExpired(now) {
+    for (const [key, seenAt] of seen) {
+      if (now - seenAt >= ttlMs) {
+        seen.delete(key);
+      } else {
+        break;
+      }
+    }
+  }
+
+  function isDuplicate(chatId, messageId, now = nowFn()) {
+    if (!chatId || !messageId) return false;
+    const key = `${chatId}:${messageId}`;
+    const existing = seen.get(key);
+    if (existing !== undefined) {
+      if (now - existing < ttlMs) {
+        return true;
+      }
+      seen.delete(key);
+    }
+    pruneExpired(now);
+    seen.set(key, now);
+    while (seen.size > maxEntries) {
+      seen.delete(seen.keys().next().value);
+    }
+    return false;
+  }
+
+  function size() {
+    return seen.size;
+  }
+
+  function clear() {
+    seen.clear();
+  }
+
+  return { isDuplicate, size, clear };
+}
+
+const defaultInboundDedupeCache = createInboundDedupeCache();
+
+export function isDuplicateInboundMessage(chatId, messageId, now) {
+  return defaultInboundDedupeCache.isDuplicate(chatId, messageId, now);
+}
+
 export function createBoundedMessageStore(limit = 512) {
   const byId = new Map();
 

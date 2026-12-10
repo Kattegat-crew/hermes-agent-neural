@@ -638,6 +638,7 @@ class GatewayTurnProgressMixin:
         owed_send_failures: int = 0
         # A split send/edit the adapter delivered only partly, with its certain-undelivered tail
         # (``raw_response["undelivered_chunks"]``): only that tail is retried, ahead of newer lines.
+        suppress_replace_updates: bool = False
         owed_tail: Any = None
         owed_tail_failures: int = 0
 
@@ -825,6 +826,19 @@ class GatewayTurnProgressMixin:
 
     def _progress_absorb(self, st, raw) -> Any:
         """Fold a queue item into the bubble buffer; returns the line to render this tick."""
+        is_replace = (
+            getattr(self._ctx, "progress_grouping", "accumulate") == "replace"
+            or getattr(st, "progress_grouping", "accumulate") == "replace"
+        )
+        if is_replace:
+            if isinstance(raw, tuple) and len(raw) == 3 and raw[0] == "__dedup__":
+                _, base_msg, count = raw
+                line = f"{base_msg} (×{count + 1})"
+            else:
+                line = str(raw)
+            st.progress_lines = [line]
+            return line
+
         if isinstance(raw, tuple) and len(raw) == 3 and raw[0] == "__dedup__":
             _, base_msg, count = raw
             if not st.progress_lines:
@@ -872,6 +886,9 @@ class GatewayTurnProgressMixin:
         Transient network errors (ConnectError, timeouts) must not disable editing; only permanent
         failures (not found, permissions) set can_edit=False. Flood control backs off but keeps editing.
         """
+        is_replace = getattr(self._ctx, "progress_grouping", "accumulate") == "replace"
+        if is_replace and st.suppress_replace_updates:
+            return True
         if _in_flood_window(st):
             st.flood_pending = True
             return False
@@ -895,6 +912,11 @@ class GatewayTurnProgressMixin:
                 logger.info("[%s] Progress edit flood control, backing off", st.adapter.name)
                 return False
             st.can_edit = False
+            if is_replace:
+                # Once an existing replace bubble cannot be edited, neither heartbeat nor tool
+                # status can safely create a second bubble while the original may remain visible.
+                st.suppress_replace_updates = True
+                return True
             result = await self._send_progress_text(st, msg)
             if not self._settle_partial_progress(st, result, []):
                 _settle_progress_send(st, result)
@@ -909,6 +931,8 @@ class GatewayTurnProgressMixin:
         if result.success and result.message_id:
             st.progress_msg_id = result.message_id
             st.owed_fresh, st.owed_send_failures = False, 0
+        if is_replace and not st.can_edit and result.success and result.message_id:
+            st.suppress_replace_updates = True
         return True
 
     async def _deliver_flood_pending_progress(self, st) -> bool:

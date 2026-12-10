@@ -3974,14 +3974,30 @@ class GatewayRunner(
             owner = self._transport_owner(source) if callable(getattr(source, "_transport_adapter_ref", None)) else None
             if isinstance(owner, tuple):
                 adapter_profile = owner[1]
-        from gateway.profile_routing import ProfileRouteRejected, match_profile_route
+        from gateway.profile_routing import ProfileRouteRejected, unambiguous_route_target
         from hermes_cli.profiles import get_profile_dir, profile_exists, profile_is_standalone
         try:
-            matched = match_profile_route(
-                routes, platform=source.platform.value, guild_id=getattr(source, "guild_id", None),
-                chat_id=source.chat_id, thread_id=getattr(source, "thread_id", None),
-                parent_chat_id=getattr(source, "parent_chat_id", None),
-                adapter_profile=adapter_profile, user_id=getattr(source, "user_id", None))
+            matches = [
+                route for route in routes
+                if route.matches(
+                    source.platform.value, guild_id=getattr(source, "guild_id", None),
+                    chat_id=source.chat_id, thread_id=getattr(source, "thread_id", None),
+                    parent_chat_id=getattr(source, "parent_chat_id", None),
+                    adapter_profile=adapter_profile, user_id=getattr(source, "user_id", None))
+            ]
+            matched = None
+            if matches:
+                target_profile = unambiguous_route_target(matches)
+                if target_profile is None:
+                    rank = max(r.specificity for r in matches)
+                    tied = sorted({r.profile for r in matches if r.specificity == rank})
+                    logger.warning(
+                        "Rejecting %s/%s: ambiguous profile route tie at rank %s (%s)",
+                        source.platform, source.chat_id, rank, ", ".join(tied))
+                    raise ProfileRouteRejected("ambiguous_tie")
+                matched = next(r for r in matches if r.profile == target_profile)
+        except ProfileRouteRejected:
+            raise
         except Exception as exc:
             logger.warning(
                 "Rejecting %s/%s: profile route matching failed",

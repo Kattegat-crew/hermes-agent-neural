@@ -55,6 +55,7 @@ import {
   getMessageContent,
   inboundReadReceiptKeys,
   inferMediaType,
+  isDuplicateInboundMessage,
   mediaPayloadForFile,
   normalizeWhatsAppId,
   parseWaVersionOverride,
@@ -732,6 +733,15 @@ async function startSocket() {
       if (!msg.message) continue;
 
       const chatId = msg.key.remoteJid;
+      if (isDuplicateInboundMessage(chatId, msg.key?.id)) {
+        emitDebugEvent({
+          stage: 'ignored',
+          reason: 'duplicate_inbound',
+          chatId: redactWhatsAppId(chatId),
+          messageId: msg.key?.id,
+        });
+        continue;
+      }
       const senderId = msg.key.participant || chatId;
       // Baileys v7 carries the other form of the sender here (group: key.participantAlt,
       // DM: key.remoteJidAlt). A LID sender's phone twin makes a phone allowlist match with no
