@@ -2000,6 +2000,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 else t("gateway.progress.working_heartbeat", duration=_elapsed_str, minutes=max(1, _elapsed_mins), detail=_status_detail)
             )
             try:
+                if getattr(turn_ctx, "progress_queue", None) is not None:
+                    from gateway.run_turn_progress import _ProgressStatusUpdate
+                    turn_ctx.progress_queue.put(_ProgressStatusUpdate(
+                        text=_heartbeat_text,
+                        metadata=_interim_metadata(_non_conversational_metadata(_status_thread_metadata, platform=source.platform)),
+                    ))
+                    continue
                 _notify_res = None
                 if _heartbeat_msg_id:
                     try:

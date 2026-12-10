@@ -31,6 +31,13 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 
 
+@dataclasses.dataclass(frozen=True)
+class _ProgressStatusUpdate:
+    """Heartbeat text and routing metadata consumed by the per-turn progress writer."""
+    text: str
+    metadata: Any = None
+
+
 def _append_progress_repeat_count(message: str, occurrences: int) -> str:
     """Put a repeat counter after a closing code fence on its own line: ```` ``` (×N) ```` is not a
     valid closing fence, so Telegram/Markdown renderers would leave the block open."""
@@ -442,6 +449,9 @@ class GatewayTurnProgressMixin:
             return self.tasks[call_id]
 
         def apply_event(self, raw: Any) -> bool:
+            if isinstance(raw, _ProgressStatusUpdate):
+                self._upsert("__heartbeat__", raw.text)
+                return True
             event_type = raw.get("type") if isinstance(raw, dict) else None
             if event_type not in {"tool.started", "tool.completed"}:
                 return False
@@ -639,11 +649,14 @@ class GatewayTurnProgressMixin:
         # A split send/edit the adapter delivered only partly, with its certain-undelivered tail
         # (``raw_response["undelivered_chunks"]``): only that tail is retried, ahead of newer lines.
         suppress_replace_updates: bool = False
+        metadata: Any = None
+        heartbeat_update: bool = False
         owed_tail: Any = None
         owed_tail_failures: int = 0
 
     def _progress_edit_state(self, adapter) -> TurnRunner._ProgressEditState:
         ctx = self._ctx
+        edit_method = getattr(adapter, "edit_message", None)
         len_fn = adapter.message_len_fn if isinstance(adapter, BasePlatformAdapter) else len
         try:
             raw_limit = int(getattr(adapter, "MAX_MESSAGE_LENGTH", 4000) or 4000)
@@ -663,7 +676,8 @@ class GatewayTurnProgressMixin:
             # Leave room for platform quirks / formatting; tiny test adapters keep a usable limit.
             _PROGRESS_TEXT_LIMIT=max(1, raw_limit - (64 if raw_limit > 128 else 0)),
             # Overflow edits pass metadata (Telegram topic/thread routing) only when edit_message takes it.
-            _edit_accepts_metadata=bool(ctx._progress_metadata) and _accepts_keyword(adapter.edit_message, "metadata"),
+            _edit_accepts_metadata=callable(edit_method) and _accepts_keyword(edit_method, "metadata"),
+            metadata=getattr(ctx, "_progress_metadata", None),
         )
 
     async def _edit_progress_message(self, st, message_id: str, content: str):
@@ -672,7 +686,7 @@ class GatewayTurnProgressMixin:
         if getattr(st.adapter, "REQUIRES_EDIT_FINALIZE", False):
             kwargs["finalize"] = True
         if st._edit_accepts_metadata:
-            kwargs["metadata"] = ctx._progress_metadata
+            kwargs["metadata"] = st.metadata
         return await st.adapter.edit_message(**kwargs)
 
     @staticmethod
@@ -705,7 +719,8 @@ class GatewayTurnProgressMixin:
     async def _send_progress_text(self, st, text: str):
         ctx = self._ctx
         result = await st.adapter.send(
-            chat_id=ctx.source.chat_id, content=text, reply_to=ctx._progress_reply_to, metadata=ctx._progress_metadata,
+            chat_id=ctx.source.chat_id, content=text, reply_to=ctx._progress_reply_to,
+            metadata=getattr(st, "metadata", ctx._progress_metadata),
         )
         self._track_progress_result(result)
         return result
@@ -826,6 +841,12 @@ class GatewayTurnProgressMixin:
 
     def _progress_absorb(self, st, raw) -> Any:
         """Fold a queue item into the bubble buffer; returns the line to render this tick."""
+        st.heartbeat_update = isinstance(raw, _ProgressStatusUpdate)
+        if st.heartbeat_update:
+            st.metadata = raw.metadata
+            raw = raw.text
+        else:
+            st.metadata = getattr(self._ctx, "_progress_metadata", None)
         is_replace = (
             getattr(self._ctx, "progress_grouping", "accumulate") == "replace"
             or getattr(st, "progress_grouping", "accumulate") == "replace"
@@ -974,10 +995,10 @@ class GatewayTurnProgressMixin:
         # each update would be a separate bubble. getattr, not attribute access: duck-typed
         # adapters (test fakes, minimal plugins) may lack edit_message — treated as "can't edit".
         adapter_edit = getattr(type(adapter), "edit_message", None)
-        if adapter_edit is None or adapter_edit is BasePlatformAdapter.edit_message:
-            self._drain_progress_queue()
-            return
+        supports_edit = adapter_edit is not None and adapter_edit is not BasePlatformAdapter.edit_message
         st = self._progress_edit_state(adapter)
+        if not supports_edit:
+            st.can_edit = False
         last_edit_ts = 0.0
         EDIT_INTERVAL = 1.5  # Minimum seconds between edits (Telegram flood control)
         while True:
@@ -993,6 +1014,8 @@ class GatewayTurnProgressMixin:
                     continue
                 if self._is_reset_marker(raw):
                     self._reset_progress_bubble(st)
+                    continue
+                if not supports_edit and not isinstance(raw, _ProgressStatusUpdate):
                     continue
                 msg = self._progress_absorb(st, raw)
                 if not await self._roll_progress_overflow_if_needed(st):

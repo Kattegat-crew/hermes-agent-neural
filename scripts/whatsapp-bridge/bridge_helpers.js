@@ -425,6 +425,59 @@ export function appendMediaFailureNote(content, failures) {
   return content ? `${content}\n${note}` : note;
 }
 
+function extractAdContext(msg, contextInfo) {
+  const extAd = contextInfo?.externalAdReply
+    || msg?.message?.extendedTextMessage?.contextInfo?.externalAdReply
+    || null;
+  const referral = contextInfo?.referral
+    || msg?.message?.extendedTextMessage?.contextInfo?.referral
+    || msg?.referral
+    || null;
+  const ctwaClid = extAd?.ctwaClid
+    || referral?.ctwaClid
+    || referral?.ctwa_clid
+    || contextInfo?.ctwaClid
+    || msg?.ctwaClid
+    || '';
+
+  const title = extAd?.title || referral?.headline || '';
+  const body = extAd?.body || referral?.body || '';
+  const sourceId = extAd?.sourceId || referral?.sourceId || referral?.source_id || '';
+  const sourceUrl = extAd?.sourceUrl || referral?.sourceUrl || referral?.source_url || '';
+  const sourceType = extAd?.sourceType
+    || referral?.sourceType
+    || referral?.source_type
+    || contextInfo?.entryPointConversionSource
+    || '';
+  const sourceApp = extAd?.sourceApp
+    || referral?.sourceApp
+    || contextInfo?.entryPointConversionApp
+    || '';
+  const ref = extAd?.ref || referral?.ref || '';
+
+  const adContext = {};
+  if (title) adContext.title = String(title);
+  if (body) adContext.body = String(body);
+  if (sourceId) adContext.sourceId = String(sourceId);
+  if (sourceUrl) adContext.sourceUrl = String(sourceUrl);
+  if (sourceType) adContext.sourceType = String(sourceType);
+  if (sourceApp) adContext.sourceApp = String(sourceApp);
+  if (ctwaClid) adContext.ctwaClid = String(ctwaClid);
+  if (ref) adContext.ref = String(ref);
+
+  return Object.keys(adContext).length > 0 ? adContext : null;
+}
+
+function formatMetaAdTag(adContext) {
+  if (!adContext) return '';
+  const label = adContext.title
+    || (adContext.sourceId ? `id=${adContext.sourceId}` : '')
+    || (adContext.ctwaClid ? 'CTWA' : '')
+    || adContext.sourceUrl
+    || 'unknown';
+  return `[Meta Ad: ${label}]`;
+}
+
 export async function extractBridgeEvent({
   msg,
   chatId,
@@ -622,6 +675,12 @@ export async function extractBridgeEvent({
     body = `[${mediaType} received]`;
   }
 
+  const adContext = extractAdContext(msg, contextInfo);
+  if (adContext) {
+    const adTag = formatMetaAdTag(adContext);
+    body = body ? `${adTag} ${body}` : adTag;
+  }
+
   return {
     messageId: msg.key.id,
     chatId,
@@ -645,6 +704,7 @@ export async function extractBridgeEvent({
     quotedMediaUrls,
     quotedMediaType,
     hasQuotedMessage,
+    ...(adContext ? { adContext } : {}),
     botIds,
     readReceiptKey: {
       remoteJid: msg.key.remoteJid || chatId,
