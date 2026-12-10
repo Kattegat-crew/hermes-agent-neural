@@ -23,7 +23,8 @@
 
 ### 3. Process & System State Hygiene
 * **Daemon Management**: Never spawn unmonitored background daemons or detached tmux sessions that consume VPS resources indefinitely.
-* **Service Verifications**: Before claiming a task is done, verify systemd service statuses (`systemctl status <unit>`) and container states (`docker compose ps`).
+* **Service Verifications**: Before claiming a task is done, verify DEV systemd units (`systemctl status hermes-agent hermes-agent-roshi hermes-dashboard`) and PROD Docker (`docker compose ps` / `s6-svstat`).
+* **Runtime Tree Protection**: Follow `/opt/hermes-agent-data/.agents/rules/05-runtime-repo-protection.md` — never develop directly on `/opt/hermes-agent`; always use a git worktree and update `docs/ncl-overlay.md` + `PROJECT_MEMORY.md` before merging.
 * **Port Etiquette**: Never bind to production ports or collide with known DEV daemons (e.g., AKARI `:8090`, Orca `:6768`, WhatsApp bridge `:3000`).
 
 ### 4. Git & Commit Governance
